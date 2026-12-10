@@ -37,7 +37,7 @@ from workflows.analysis.lim_comparison import (
 from workflows.analysis.long_rollout import save_dataset
 from workflows.analysis.model_comparison import guard_cache
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUN = AE_RUN / "transition_factorized_2blocks"
 OUTPUT = RUN / "analysis/climate_modes"
 PERIODS = [(1966, 1995), (2071, 2100)]

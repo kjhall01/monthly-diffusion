@@ -1,0 +1,149 @@
+{
+  "note": "Fresh fits from the canonical NetCDF training period versus inherited winning preprocessing; floating-point reduction differences allowed up to 2e-5",
+  "variables": [
+    {
+      "variable": "sfcWind",
+      "same_mask": true,
+      "scale_relative_difference": 5.262457136723242e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "t2m",
+      "same_mask": true,
+      "scale_relative_difference": 1.8629542353210127e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "tcwv",
+      "same_mask": true,
+      "scale_relative_difference": 9.736655925962623e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "mtpr",
+      "same_mask": true,
+      "scale_relative_difference": 6.372680161348399e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "mslp",
+      "same_mask": true,
+      "scale_relative_difference": 1.8784973576657649e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "olr",
+      "same_mask": true,
+      "scale_relative_difference": 7.271960811294775e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "z500",
+      "same_mask": true,
+      "scale_relative_difference": 6.350475700855895e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "tau300_700",
+      "same_mask": true,
+      "scale_relative_difference": 7.127631818093505e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "t850",
+      "same_mask": true,
+      "scale_relative_difference": 5.084821452783217e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "t500",
+      "same_mask": true,
+      "scale_relative_difference": 1.2034817586936697e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "u200",
+      "same_mask": true,
+      "scale_relative_difference": 1.0313971898767704e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "v200",
+      "same_mask": true,
+      "scale_relative_difference": 1.667554982986985e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "u50",
+      "same_mask": true,
+      "scale_relative_difference": 5.795364188543317e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "ssrd",
+      "same_mask": true,
+      "scale_relative_difference": 2.171596236166806e-12,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "tau_x",
+      "same_mask": true,
+      "scale_relative_difference": 1.156852391659413e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "tau_y",
+      "same_mask": true,
+      "scale_relative_difference": 1.3955503419538218e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "sst",
+      "same_mask": true,
+      "scale_relative_difference": 4.9182879990894435e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "ssh",
+      "same_mask": true,
+      "scale_relative_difference": 5.240252676230739e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "sss",
+      "same_mask": true,
+      "scale_relative_difference": 5.917488721252084e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "mld",
+      "same_mask": true,
+      "scale_relative_difference": 6.306066779870889e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "sic",
+      "same_mask": true,
+      "scale_relative_difference": 7.170264382239111e-12,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "d20",
+      "same_mask": true,
+      "scale_relative_difference": 5.262457136723242e-14,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "ohc300",
+      "same_mask": true,
+      "scale_relative_difference": 1.0502709812953981e-13,
+      "max_center_difference_in_training_stds": 0.0
+    },
+    {
+      "variable": "ohc700_minus_ohc300",
+      "same_mask": true,
+      "scale_relative_difference": 7.20201676074339e-13,
+      "max_center_difference_in_training_stds": 0.0
+    }
+  ]
+}

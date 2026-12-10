@@ -26,7 +26,7 @@ from workflows.analysis.enso_decoder_gain import predict_readout, ensemble_index
 from workflows.analysis.spectra import lag_autocorrelation, temporal_spectrum
 from workflows.analysis.long_rollout import save_dataset
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUN = AE_RUN / "transition_factorized_2blocks"
 ARCHIVES = dict(
     forced=RUN / "ar_latents_1966_2100_31nfe",

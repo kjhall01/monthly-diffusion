@@ -12,7 +12,6 @@ sys.path.insert(0, str(ROOT))
 from monthly_diffusion.loading import load_models
 from workflows.data.run_data import load_run_data
 from workflows.data.dataloader import validate_months, co2_values
-from workflows.inference.storage import link_archive
 from workflows.inference.reconstruction import (
     reconstruction_metadata,
     prepare_reconstruction_archive,
@@ -20,10 +19,8 @@ from workflows.inference.reconstruction import (
     write_reconstruction_year,
 )
 
-RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+RUN = ROOT / "runs/vae_enso"
 OUTPUT = RUN / "ae_reconstruction"
-VOLUME = Path("/Volumes/Arcos")
-ARCHIVE = VOLUME / "monthly-diffusion-production/runs" / RUN.name / "ae_reconstruction"
 START, END = "1850-01", "2100-12"
 DEVICE = (
     "mps"
@@ -32,9 +29,7 @@ DEVICE = (
 )
 BATCH_SIZE = 4
 torch.set_num_threads(4)
-if not VOLUME.is_mount():
-    raise FileNotFoundError("Mount Arcos before generating the physical archives")
-link_archive(OUTPUT, ARCHIVE)
+OUTPUT.mkdir(parents=True, exist_ok=True)
 # A second invocation must not write the same annual shard concurrently.
 lock = (OUTPUT / "reconstruction.lock").open("a")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

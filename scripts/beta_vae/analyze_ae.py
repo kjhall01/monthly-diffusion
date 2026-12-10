@@ -24,7 +24,7 @@ from workflows.analysis.long_rollout import save_dataset
 from workflows.analysis.model_comparison import guard_cache
 from workflows.analysis.spatial import weighted_mean
 
-RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+RUN = ROOT / "runs/vae_enso"
 INPUT = RUN / "ae_reconstruction"
 OUTPUT = RUN / "analysis/ae"
 BASELINE = (1966, 2006)

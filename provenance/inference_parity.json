@@ -1,0 +1,21 @@
+{
+  "device": "cpu",
+  "threads": 2,
+  "checkpoints": "baseline.json",
+  "comparison": "Original dirty production checkout versus release checkout; exact equality, matching NaN masks",
+  "tensors": [
+    "atmosphere_step0",
+    "ocean_step0",
+    "atmosphere_step1",
+    "ocean_step1",
+    "atmosphere_mean",
+    "atmosphere_logvariance",
+    "atmosphere_decoded",
+    "atmosphere_physical",
+    "ocean_mean",
+    "ocean_logvariance",
+    "ocean_decoded",
+    "ocean_physical"
+  ],
+  "status": "passed"
+}

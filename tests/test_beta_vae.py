@@ -112,7 +112,7 @@ def test_variational_bottleneck_gradients_masks_and_portable_roundtrip(
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_training_resume_mean_cache_and_source_unchanged(
+def test_fresh_training_resume_and_posterior_mean_cache(
     tiny_data, tmp_path, run_script, monkeypatch
 ):
     atmosphere, ocean, statics, co2, _ = tiny_data
@@ -138,26 +138,8 @@ def test_training_resume_mean_cache_and_source_unchanged(
         DEVICE="cpu",
         THREADS=1,
     )
-    frozen, log, baseline = [tmp_path / name for name in ("frozen", "log", "baseline")]
-    run_script("recreating_frozen/train_autoencoders", RUN_DIR=frozen, **settings)
-    run_script(
-        "ocean_mask_ice/train_sic_only_log_co2",
-        BASELINE_RUN=frozen,
-        RUN_DIR=log,
-        ATMOSPHERE_MASK_POLICY="support",
-        **settings,
-    )
-    run_script(
-        "bypass_seasonal/train_autoencoders",
-        BASELINE_RUN=log,
-        RUN_DIR=baseline,
-        FILM_HIDDEN_WIDTH=8,
-        **settings,
-    )
-    originals = {p: file_digest(p) for p in baseline.rglob("*.pt")}
-    # Pin the objective under test; the editable experiment default is now 0.01.
-    settings.update(BASELINE_RUN=baseline, FILM_HIDDEN_WIDTH=8, EPOCHS=2, BETA=1e-3)
-    script = "bypass_seasonal/train_beta_vae"
+    settings.update(FILM_HIDDEN_WIDTH=8, EPOCHS=2, BETA=1e-3)
+    script = "train_autoencoders"
     interrupted, complete = tmp_path / "interrupted", tmp_path / "complete"
     from workflows.training import files
 
@@ -184,7 +166,7 @@ def test_training_resume_mean_cache_and_source_unchanged(
         initial = load_checkpoint(interrupted / component / "initial_weights.pt")[
             "model"
         ]
-        original = load_checkpoint(baseline / component / "initial_weights.pt")["model"]
+        original = load_checkpoint(complete / component / "initial_weights.pt")["model"]
         for name, value in original.items():
             torch.testing.assert_close(initial[name], value, rtol=0, atol=0)
         for row in latest["history"]:
@@ -228,4 +210,3 @@ def test_training_resume_mean_cache_and_source_unchanged(
     assert all(file_digest(p) == digest for p, digest in finished.items())
     with pytest.raises(ValueError):
         run_script(script, RUN_DIR=interrupted, **dict(settings, BETA=1e-2))
-    assert all(file_digest(p) == digest for p, digest in originals.items())

@@ -17,7 +17,7 @@ test = ["pytest"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["monthly_diffusion*"]
+include = ["monthly_diffusion*", "workflows*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

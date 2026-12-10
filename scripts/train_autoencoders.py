@@ -1,6 +1,6 @@
-"""Train atmosphere, then ocean beta-VAEs from the matched bypass AE's epoch zero.
+"""Train atmosphere, then ocean beta-VAEs from scratch.
 
-The only architectural change is a diagonal-Gaussian latent variance head.
+The encoder has a diagonal-Gaussian latent variance head.
 Loss = sampled reconstruction MSE + BETA * mean KL per latent coordinate.
 No dynamics, seasonal alignment, KL warm-up, or hard latent normalization.
 Ordinary reconstructions and downstream latent caches use the posterior mean.
@@ -10,7 +10,6 @@ All settings and training loops are here. Rerun to resume an interrupted run.
 import sys
 import gc
 import json
-from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
@@ -20,13 +19,13 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from monthly_diffusion.autoencoder import Autoencoder
 from monthly_diffusion.mesh import (
     make_equiangular_grid_from_xarray,
     build_mesh_hierarchy,
 )
-from monthly_diffusion.rollout import fixed_rng
+from monthly_diffusion.rollout import fixed_rng, co2_values
 from workflows.run_files import check_script_arguments, create_run
 from monthly_diffusion.checkpoints import (
     load_latents,
@@ -39,6 +38,8 @@ from workflows.analysis.ocean_ablation import record_initial_weights
 from workflows.training.time_limit import TrainingTimeLimit, check_time_limit
 from workflows.data.sources import open_state_dataset, static_fields, open_co2
 from monthly_diffusion.preprocessing import (
+    Preprocessor,
+    select_variables,
     validate_fields,
     validate_units,
 )
@@ -57,19 +58,18 @@ from workflows.training.files import (
 )
 
 # All experiment choices live here. No settings module or environment overrides.
-ROOT = Path(__file__).resolve().parents[2]
-BASELINE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64"
-BETA = 1e-2  # try 1e-2 next; changing beta automatically selects a separate run
-RUN_DIR = ROOT / f"runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_{BETA:g}"
+ROOT = Path(__file__).resolve().parents[1]
+BETA = 1e-2
+RUN_DIR = ROOT / "runs/vae_enso"  # choose a NEW directory for each sensitivity run
 ATMOSPHERE_MASK_POLICY = "support"  # required for the unnormalized bypass
 OCEAN_MASK_POLICY = "support"
 TIME_LIMIT_HOURS = 4.0
-DATA = Path(
-    "/Users/kyle/Dev/monthly-diffusion-data/data/e3smv2-five-member-1850-2100/regular_latlon_1deg/e3smv2_monthly_1deg_r1i1p1f1_185001-210012.nc"
+DATA_ROOT = ROOT.parent / "monthly-diffusion-data/data"  # edit for your machine
+DATA = (
+    DATA_ROOT
+    / "e3smv2-five-member-1850-2100/regular_latlon_1deg/e3smv2_monthly_1deg_r1i1p1f1_185001-210012.nc"
 )
-CO2 = Path(
-    "/Users/kyle/Dev/monthly-diffusion-data/data/co2-forcing-v1/products/co2_monthly_e3sm_ssp370_185001-210012.nc"
-)
+CO2 = DATA_ROOT / "co2-forcing-v1/products/co2_monthly_e3sm_ssp370_185001-210012.nc"
 TRAIN_PERIOD = slice("1966-01", "2006-12")
 VALIDATION_PERIOD = slice("1958-01", "1965-12")
 ATMOSPHERE_VARIABLES = [
@@ -159,20 +159,8 @@ if min(BATCH_SIZE, EPOCHS, PATIENCE, THREADS) < 1 or not 0 < TIME_LIMIT_HOURS < 
     "inf"
 ):
     raise ValueError("Training counts and time limit must be positive")
-source_record = json.loads((BASELINE_RUN / "run.json").read_text())
-for key, path in (("state_zarr", DATA), ("co2_netcdf", CO2)):
-    if Path(source_record["source"][key]).resolve() != path.resolve():
-        raise ValueError("Keep the original frozen data/forcing for this experiment")
-for key, period in (
-    ("training_period", TRAIN_PERIOD),
-    ("validation_period", VALIDATION_PERIOD),
-):
-    if source_record[key] != [period.start, period.stop]:
-        raise ValueError("Keep the original frozen training/validation periods")
 torch.set_num_threads(THREADS)
 device = torch.device(DEVICE)
-if RUN_DIR.resolve() == BASELINE_RUN.resolve():
-    raise ValueError("Use a new run directory for the new conditioning experiment")
 if (
     RUN_DIR.exists()
     and any(p.name not in ("logs", "run.json") for p in RUN_DIR.iterdir())
@@ -190,12 +178,6 @@ guard_cache(
     RUN_DIR / "experiment.json",
     dict(
         experiment="bypass_sic_log_co2_seasonal64_beta_vae",
-        baseline_run=str(BASELINE_RUN.resolve()),
-        baseline_files={
-            f"{component}/{filename}": file_digest(BASELINE_RUN / component / filename)
-            for component in ("atmosphere", "ocean")
-            for filename in ("setup.pt", "initial_weights.pt")
-        },
         film_hidden_width=FILM_HIDDEN_WIDTH,
         film_month_width=FILM_MONTH_WIDTH,
         film_month_depth=FILM_MONTH_DEPTH,
@@ -224,7 +206,7 @@ geometry = build_mesh_hierarchy(
 )
 latitudes = torch.tensor(statics.lat.values, dtype=torch.float32, device=device)
 
-# Reuse preprocessing and epoch-zero tensors, never the baseline's trained weights.
+# Fit preprocessing on training data only; no earlier experiment is required.
 for component, names, mask_policy in (
     ("atmosphere", ATMOSPHERE_VARIABLES, ATMOSPHERE_MASK_POLICY),
     ("ocean", OCEAN_VARIABLES, OCEAN_MASK_POLICY),
@@ -241,23 +223,19 @@ for component, names, mask_policy in (
     torch.manual_seed(SEED)
     np.random.seed(SEED)
     random.seed(SEED)
-    original_setup = load_checkpoint(BASELINE_RUN / component / "setup.pt")
-    preprocessor = deepcopy(original_setup["preprocessor"])
-    if names != [v.name for v in preprocessor.variables]:
-        raise ValueError("Keep the baseline component's variables and their order")
-    if component == "ocean" and ("sic" not in names or "sivol" in names):
-        raise ValueError("Keep SIC as the only sea-ice variable")
-    if (
-        preprocessor.co2_transform != CO2_TRANSFORM
-        or preprocessor.co2_reference_ppm != CO2_REFERENCE_PPM
-    ):
-        raise ValueError("Keep the completed baseline's log(CO2 / 280) encoding")
-    # Physical transforms, centers, scales, masks and static-field statistics are
-    # copied exactly, including log-CO2. Stored ppm moments remain unused.
-    preprocessor.co2_transform = CO2_TRANSFORM
-    preprocessor.co2_reference_ppm = CO2_REFERENCE_PPM
-    preprocessor.variables = [replace(v, weight=1.0) for v in preprocessor.variables]
-    variables = preprocessor.variables
+    variables = [replace(v, weight=1.0) for v in select_variables(names, component)]
+    # In annual_zonal mode, "local" selects the historical UNWEIGHTED shared
+    # scalar std. "shared" would switch to latitude-weighted scaling: a different
+    # experiment. The loss below is latitude-weighted in either case.
+    preprocessor = Preprocessor(
+        variables,
+        centering=CENTERING,
+        gridpoint_scaling="local",
+        mask_constant_cells=False,
+        ocean_support="per_variable",
+        co2_transform=CO2_TRANSFORM,
+        co2_reference_ppm=CO2_REFERENCE_PPM,
+    )
     fields = source[names]
     validate_units(fields, variables)
     training_fields = fields.sel(time=TRAIN_PERIOD)
@@ -269,11 +247,9 @@ for component, names, mask_policy in (
         training_fields.load()
         validation_fields.load()
 
-    if preprocessor.centering != CENTERING:
-        raise ValueError("Keep the baseline's annual-zonal centering")
-    xr_statics = original_setup["statics"]
-    if not statics.equals(xr_statics):
-        raise ValueError("Physical statics differ from frozen's preprocessing")
+    preprocessor.fit_component(
+        training_fields, component, statics, co2_values(co2, training_fields.time)
+    )
     autoencoder = Autoencoder(
         channels=len(variables),
         geometry=geometry,
@@ -300,29 +276,6 @@ for component, names, mask_policy in (
         encoder_full_path_film=ENCODER_FULL_PATH_FILM,
         variational=True,
     ).to(device)
-    # Require a carbon copy of the baseline architecture apart from the variance
-    # head. Restore its original random initialization for a matched comparison.
-    parameters = autoencoder_parameters(autoencoder)
-    parameters.pop("variational")
-    if parameters != original_setup["parameters"]:
-        raise ValueError("Keep the baseline architecture; only add variational=True")
-    original_initial = load_checkpoint(BASELINE_RUN / component / "initial_weights.pt")
-    if original_initial["epoch"] != 0:
-        raise ValueError(
-            "This experiment must start from epoch zero, not trained weights"
-        )
-    missing, unexpected = autoencoder.load_state_dict(
-        original_initial["model"], strict=False
-    )
-    if (
-        set(missing)
-        != {
-            "encoder.log_variance_projection.weight",
-            "encoder.log_variance_projection.bias",
-        }
-        or unexpected
-    ):
-        raise ValueError("Baseline initial weights do not match the VAE")
     initial_hash = record_initial_weights(
         autoencoder,
         directory / "initial_weights.pt",
@@ -336,14 +289,8 @@ for component, names, mask_policy in (
         log_variance_limits=[-20.0, 10.0],
         initial_log_variance=-4.0,
         inference="posterior mean",
-        baseline_initial_sha256=file_digest(
-            BASELINE_RUN / component / "initial_weights.pt"
-        ),
         component=component,
-        baseline_run=str(BASELINE_RUN),
-        baseline_preprocessing_sha256=file_digest(
-            BASELINE_RUN / component / "setup.pt"
-        ),
+        preprocessing="training-only annual zonal center; unweighted shared std",
         film_hidden_width=FILM_HIDDEN_WIDTH,
         film_month_width=FILM_MONTH_WIDTH,
         film_month_depth=FILM_MONTH_DEPTH,
@@ -373,7 +320,7 @@ for component, names, mask_policy in (
         mask_policy,
         len(names),
     )
-    logger.info("Physical preprocessing copied from: %s", BASELINE_RUN / component)
+    logger.info("Physical preprocessing fitted on training period: %s", TRAIN_PERIOD)
     counts = dict(state=0, statics=0, month=0, co2=0)
     # named_parameters counts shared encoder/decoder FiLM weights only once.
     for name, parameter in autoencoder.named_parameters():

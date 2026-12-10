@@ -3,7 +3,6 @@
 import sys
 import json
 import logging
-import shutil
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -34,10 +33,7 @@ from workflows.analysis.model_comparison import guard_cache
 
 check_script_arguments()
 
-RUN_DIR = Path(
-    Path(__file__).resolve().parents[2]
-    / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
-)
+RUN_DIR = Path(Path(__file__).resolve().parents[2] / "runs/vae_enso")
 INPUT = RUN_DIR / "ae_reconstruction"
 RAW_OUTPUT = RUN_DIR / "analysis/ae/enso"
 OUTPUT = RUN_DIR / "analysis/ae/enso_ensemble_mean"
@@ -49,12 +45,6 @@ REFERENCE_PATHS = [
     REFERENCE_DIRECTORY / f"e3smv2_monthly_1deg_r{i}i1p1f1_185001-210012.nc"
     for i in range(1, 6)
 ]
-# The reference ensemble is unchanged. Reuse its small, provenance-checked
-# regional cache when available instead of reading all five SST files again.
-SHARED_REFERENCE_CACHE = (
-    Path(__file__).resolve().parents[2]
-    / "runs/ae_m432_bypass_w32_half_ice/analysis/ae/enso_ensemble_mean/reference_ensemble_raw_sst_boxes.nc"
-)
 PERIODS = ((1861, 1900), (1966, 1995), (2071, 2100))
 SUPPORT_YEARS = (1966, 2006)
 SEGMENT_MONTHS = 240
@@ -120,19 +110,6 @@ else:
         save_dataset(boxes, raw_paths[name])
     save_dataset(support.astype("int8").to_dataset(), support_path)
 reference_cache = OUTPUT / "reference_ensemble_raw_sst_boxes.nc"
-if (
-    not reference_cache.exists()
-    and not reference_cache.with_suffix(".json").exists()
-    and SHARED_REFERENCE_CACHE.exists()
-    and SHARED_REFERENCE_CACHE.with_suffix(".json").exists()
-):
-    for suffix in (".json", ".nc"):
-        shutil.copyfile(
-            SHARED_REFERENCE_CACHE.with_suffix(suffix),
-            reference_cache.with_suffix(suffix),
-        )
-# This checks source paths, sizes, modification times, dates and the exact
-# support mask before using the copied cache.
 reference_boxes = reference_ensemble_boxes(
     REFERENCE_PATHS,
     support,

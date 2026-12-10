@@ -120,65 +120,71 @@ def run_script():
 
 
 @pytest.fixture
-def train_small_run(monkeypatch, run_script):
-    from workflows.data import sources
+def train_small_run(run_script):
     from monthly_diffusion.loading import load_models
+    from monthly_diffusion.checkpoints import file_digest
+    import json
 
     def train(data, directory, *, device="cpu", condition_on_co2=True):
         a, o, statics, co2, config = data
-        monkeypatch.setattr(
-            sources, "open_canonical_state", lambda *args, **kwargs: (a, o, statics)
-        )
-        monkeypatch.setattr(sources, "open_co2", lambda *args, **kwargs: co2)
-        monkeypatch.setattr(
-            sources,
-            "open_state_dataset",
-            lambda *args, **kwargs: xr.merge([a, o, statics], join="exact"),
-        )
-        common = dict(
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        physical = directory.parent / "state.nc"
+        forcing = directory.parent / "co2.nc"
+        xr.merge([a, o, statics]).to_netcdf(physical)
+        co2.rename("co2").to_dataset().to_netcdf(forcing)
+        run_script(
+            "train_autoencoders",
             RUN_DIR=directory,
+            DATA=physical,
+            CO2=forcing,
+            TRAIN_PERIOD=slice("1966-01", "1966-12"),
+            VALIDATION_PERIOD=slice("1967-01", "1967-12"),
+            ATMOSPHERE_VARIABLES=["t2m"],
+            OCEAN_VARIABLES=["sst"],
+            WIDTH=8,
+            MESH_LEVELS=(1, 0),
+            REFINERS=(1, 1),
+            EPOCHS=1,
             DEVICE=device,
             THREADS=1,
+        )
+        calibration = dict(
+            source_run=str(directory),
+            treatment="monthly_and_trend_removed",
+            components={},
+        )
+        for component, tau in (("atmosphere", 0.5), ("ocean", 2.0)):
+            calibration["components"][component] = dict(
+                tau_months=tau,
+                rho1=float(np.exp(-1 / tau)),
+                **{
+                    key: file_digest(directory / component / filename)
+                    for filename, key in (
+                        ("model.pt", "model_digest"),
+                        ("setup.pt", "setup_digest"),
+                        ("latents.pt", "latent_cache_digest"),
+                    )
+                },
+            )
+        path = directory / "analysis/latent_memory/calibration.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(calibration))
+        transition = directory / "transition_factorized_2blocks"
+        run_script(
+            "beta_vae/train_diffusion",
+            SOURCE_RUN=directory,
+            RUN_DIR=transition,
+            AE_WIDTH=8,
+            AE_MESH_LEVELS=(1, 0),
+            LATENT_NODES=12,
+            WIDTH=8,
+            CALENDAR_WIDTH=16,
+            HEADS=2,
+            TIME_EMBEDDING_CHANNELS=8,
             EPOCHS=1,
-            WIDTH=config.ae_width,
-            LATENT_CHANNELS=config.latent_channels,
-            MESH_LEVELS=config.mesh_levels,
-            REFINERS=config.refiners,
-            ROTATION=config.rotation,
-            CO2_FILM_LEVELS=config.co2_film_levels,
-            CONDITION_ON_CO2=condition_on_co2,
-            OCEAN_SUPPORT=config.ocean_support,
-            MASK_CONSTANT_CELLS=False,  # legacy fixtures include all-constant variables
-        )
-        run_script(
-            "train_atmosphere_autoencoder",
-            **common,
-            SPECIFICATIONS=[v for v in config.variables if v.component == "atmosphere"],
-            TRAIN_PERIOD=slice(str(a.time.values[0])[:7], str(a.time.values[11])[:7]),
-            VALIDATION_PERIOD=slice(
-                str(a.time.values[12])[:7], str(a.time.values[-1])[:7]
-            ),
-        )
-        run_script(
-            "train_ocean_autoencoder",
-            **common,
-            MASK_AWARE=config.ocean_mask_aware,
-            SPECIFICATIONS=[v for v in config.variables if v.component == "ocean"],
-        )
-        run_script(
-            "train_latent_diffusion",
-            RUN_DIR=directory,
             DEVICE=device,
             THREADS=1,
-            EPOCHS=1,
-            WIDTH=config.transition_width,
-            DEPTH=config.transition_depth,
-            HEADS=config.transition_heads,
-            TIME_EMBEDDING_CHANNELS=config.time_embedding_channels,
-            CONDITION_ON_CO2=True,
-            CO2_DROPOUT=0.10,
-            DENOISER="dit",
         )
-        return load_models(directory, device=device)
+        return load_models(transition, device=device)
 
     return train

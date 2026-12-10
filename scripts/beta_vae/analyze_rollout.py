@@ -35,7 +35,7 @@ from workflows.analysis.spatial import (
     weighted_pattern_correlation,
 )
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUN = AE_RUN / "transition_factorized_2blocks"
 OUTPUT = RUN / "analysis"
 ARCHIVE = RUN / "ar_latents_1966_2100_31nfe"

@@ -26,7 +26,7 @@ from workflows.analysis.enso_dynamics import BOXES
 from workflows.analysis.indices import regional_mean
 from workflows.analysis.diffusion_comparison import check_diffusion_runs
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUN = AE_RUN / "transition_factorized_2blocks"
 RUNS = {"diffusion": RUN}
 OUTPUT = RUN / "analysis"

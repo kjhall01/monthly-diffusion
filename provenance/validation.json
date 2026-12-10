@@ -1,0 +1,10 @@
+{
+  "tests_passed": 139,
+  "tests_skipped": 2,
+  "skips": "MPS-only tests on CPU validation",
+  "wheel_imported_modules": 77,
+  "shell_syntax": "passed",
+  "native_model_cpu_parity": "exact",
+  "preprocessing_variables": 24,
+  "note": "Full climate retraining and long rollouts were not rerun. Source checkpoint identities in baseline.json."
+}

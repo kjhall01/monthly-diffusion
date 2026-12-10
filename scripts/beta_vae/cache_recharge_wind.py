@@ -22,7 +22,7 @@ from workflows.analysis.climate_modes import coarse_field
 from workflows.analysis.model_comparison import guard_cache
 from workflows.analysis.long_rollout import save_dataset
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUN = AE_RUN / "transition_factorized_2blocks"
 PREVIOUS = RUN / "analysis/climate_modes"
 OUTPUT = RUN / "analysis/recharge_variance"

@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from monthly_diffusion.checkpoints import load_latents, file_digest
+from monthly_diffusion.checkpoints import load_latents, file_digest, read_run
 from workflows.analysis.latent_memory import (
     anomaly_variants,
     correlation,
@@ -26,14 +26,15 @@ from workflows.analysis.latent_memory import (
 )
 from workflows.analysis.model_comparison import guard_cache
 
-RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+RUN = ROOT / "runs/vae_enso"
 OUTPUT = RUN / "analysis/latent_memory"
+TRAIN_PERIOD = read_run(RUN)["training_period"]
 TREATMENT = "monthly_and_trend_removed"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 torch.set_num_threads(2)
 record = dict(
     source_run=str(RUN),
-    training_period=["1966-01", "2006-12"],
+    training_period=TRAIN_PERIOD,
     treatment=TREATMENT,
     method="Pooled node/channel lag-one correlation in saved diffusion units; tau=-1/log(rho1), months",
     calibration_only="Month/trend removal estimates tau; cached diffusion targets are unchanged",
@@ -44,8 +45,8 @@ fig, axes = plt.subplots(1, 2, figsize=(12, 4.3), layout="constrained")
 for ax, component, standard_tau in zip(axes, ("atmosphere", "ocean"), (0.5, 6.0)):
     cache = load_latents(RUN, component)
     dates = pd.DatetimeIndex(cache["training_time"].values)
-    if not dates.to_period("M").equals(pd.period_range("1966-01", "2006-12", freq="M")):
-        raise ValueError("Expected complete monthly training period 1966–2006")
+    if not dates.to_period("M").equals(pd.period_range(*TRAIN_PERIOD, freq="M")):
+        raise ValueError("Cached times do not match the complete training period")
     variants = anomaly_variants(
         cache["training"].double().numpy(), dates.month.to_numpy()
     )

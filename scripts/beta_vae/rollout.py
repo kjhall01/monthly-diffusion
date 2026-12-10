@@ -38,7 +38,7 @@ from workflows.analysis.initialization_controls import (
     observed_initial_state,
 )
 
-AE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+AE_RUN = ROOT / "runs/vae_enso"
 RUNS = {"diffusion": AE_RUN / "transition_factorized_2blocks"}
 FIRST_YEAR, LAST_YEAR = 1966, 2100
 MEMBERS, SEED = 3, 20261123

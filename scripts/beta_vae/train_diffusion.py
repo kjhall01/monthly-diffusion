@@ -44,7 +44,7 @@ from workflows.training.files import (
 )
 
 check_script_arguments()
-SOURCE_RUN = ROOT / "runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01"
+SOURCE_RUN = ROOT / "runs/vae_enso"
 RUN_DIR = SOURCE_RUN / "transition_factorized_2blocks"
 DEVICE = (
     "mps"
