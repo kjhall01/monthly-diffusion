@@ -37,6 +37,48 @@ class ClimateModel:
         self.statics = statics
         self.device = next(atmosphere.parameters()).device
         self.geometry = atmosphere.encoder.geometry
+        if getattr(transition, "factorized_film", False):
+            from .checkpoints import (
+                autoencoder_parameters,
+                diffusion_parameters,
+                check_diffusion_mesh,
+            )
+
+            parameters = diffusion_parameters(transition)
+            for ae, head in (
+                (atmosphere, transition.atmosphere),
+                (ocean, transition.ocean),
+            ):
+                check_diffusion_mesh(parameters, autoencoder_parameters(ae))
+                expected = ae.encoder.film[-1].static_fields[0].detach().cpu()
+                if not torch.allclose(
+                    head.static_fields.detach().cpu(), expected, atol=1e-6, rtol=0
+                ):
+                    raise ValueError(
+                        "Factorized FiLM statics differ from the autoencoder preprocessing"
+                    )
+        if transition is not None and getattr(transition, "denoiser", "dit") in (
+            "unet",
+            "mesh_dit",
+            "factorized_mesh_refiner",
+        ):
+            spatial = getattr(
+                transition.atmosphere,
+                (
+                    "network"
+                    if transition.denoiser == "factorized_mesh_refiner"
+                    else transition.denoiser
+                ),
+            )
+            expected = spatial.xyz.detach().cpu()
+            for ae in (atmosphere, ocean):
+                actual = ae.encoder.geometry.meshes[-1].xyz.detach().cpu()
+                if actual.shape != expected.shape or not torch.allclose(
+                    actual, expected, atol=1e-6, rtol=0
+                ):
+                    raise ValueError(
+                        "Spatial denoiser coordinates differ from the autoencoder latent mesh"
+                    )
         self.latent_normalizers = {
             "atmosphere": atmosphere_normalizer,
             "ocean": ocean_normalizer,
@@ -52,6 +94,9 @@ class ClimateModel:
             for component in ("atmosphere", "ocean")
         }
         self.inference_batch_size = batch_size
+        # Historical imported models decoded with float masks. Newly trained
+        # Boolean-mask legacy AEs must explicitly retain their training dtype.
+        self.ocean_decode_mask_dtype = torch.float32
         self.training_settings = {}
         self.initialization_moments = {}
         self.stages = {}
@@ -86,10 +131,7 @@ class ClimateModel:
             )
             months = month_features(ds.time).to(self.device)
             forcing = torch.tensor(
-                (
-                    (co2_values(co2, ds.time) - self.preprocessor.co2_mean)
-                    / self.preprocessor.co2_std
-                ).values,
+                self.preprocessor.encode_co2(co2_values(co2, ds.time)).values,
                 dtype=torch.float32,
                 device=self.device,
             )[:, None]
@@ -122,7 +164,11 @@ class ClimateModel:
                     forcing[start : start + batch],
                     node_mask=node_mask,
                 )
-                latents.append(self.latent_normalizers[component].normalize(z).cpu())
+                latents.append(
+                    self.latent_normalizers[component]
+                    .normalize(z, months=ds.time.dt.month.values[start : start + batch])
+                    .cpu()
+                )
             geometry = getattr(self.autoencoder, component).encoder.geometry
             graph = geometry.meshes[-1]
             outputs.append(
@@ -168,11 +214,9 @@ class ClimateModel:
             members = z.sizes.get("member", 1)
             values = values.reshape(-1, *values.shape[-2:])
             month = month_features(z.time).repeat_interleave(members, 0).to(self.device)
+            calendar_months = np.repeat(z.time.dt.month.values, members)
             forcing = torch.tensor(
-                (
-                    (co2_values(co2, z.time) - self.preprocessor.co2_mean)
-                    / self.preprocessor.co2_std
-                ).values,
+                self.preprocessor.encode_co2(co2_values(co2, z.time)).values,
                 dtype=torch.float32,
                 device=self.device,
             ).repeat_interleave(members)[:, None]
@@ -191,7 +235,9 @@ class ClimateModel:
                 if support is None:
                     support = (1.0 - self.statics.lsm).clip(0.0, 1.0)
                 ocean_mask = torch.as_tensor(
-                    np.asarray(support), dtype=torch.float32, device=self.device
+                    np.asarray(support),
+                    dtype=self.ocean_decode_mask_dtype,
+                    device=self.device,
                 )
             for start in range(0, len(values), batch):
                 latent = torch.as_tensor(
@@ -199,7 +245,9 @@ class ClimateModel:
                     dtype=torch.float32,
                     device=self.device,
                 )
-                latent = self.latent_normalizers[component].denormalize(latent)
+                latent = self.latent_normalizers[component].denormalize(
+                    latent, months=calendar_months[start : start + batch]
+                )
                 fields = getattr(self.autoencoder, component).decode(
                     latent,
                     month[start : start + batch],
@@ -270,7 +318,9 @@ class ClimateModel:
         as in the cycling-duration experiment. Later steps are latent-only.
         No months are skipped and terminal noise/RNG histories are not reset.
         CO2 must cover both history months and every generated month (or be a
-        scalar). Training-fitted initialization_moments must be present.
+        scalar). With a prognostic-CO2 transition, only the two history months
+        are needed; each member predicts its own later CO2. Training-fitted
+        initialization_moments must be present.
         """
         from monthly_diffusion.rollout import Forecast
 
@@ -350,7 +400,10 @@ class ClimateModel:
             for _ in range(spinup_months + months):
                 date = next_month(date)
                 dates.append(date)
-            co2_values(co2, xr.DataArray(dates, dims="time", coords={"time": dates}))
+            if not forecast.prognostic_co2:
+                co2_values(
+                    co2, xr.DataArray(dates, dims="time", coords={"time": dates})
+                )
             attrs = dict(
                 checkpoint_sha256=self.weight_digest(),
                 seed=seed,
@@ -364,8 +417,7 @@ class ClimateModel:
             results = []
             for _ in range(months):
                 atmosphere_latent, ocean_latent = next(forecast)
-                fields = xr.merge(self.decode(atmosphere_latent, ocean_latent, co2=co2))
-                fields = fields.assign_coords(co2=co2_values(co2, fields.time))
+                fields = forecast.decode(atmosphere_latent, ocean_latent)
                 fields.attrs.update(attrs)
                 results.append(fields)
             return xr.concat(results, dim="time")
@@ -435,6 +487,30 @@ class ClimateModel:
             payload["component_parameters"] = self.component_parameters
             if hasattr(self, "transition_parameters"):
                 payload["transition_parameters"] = self.transition_parameters
+        if (
+            getattr(self.transition, "factorized_film", False)
+            or getattr(self.transition, "denoiser", "dit")
+            in (
+                "unet",
+                "mesh_dit",
+                "factorized_frozen_dit",
+                "factorized_mesh_refiner",
+                "low_rank_mlp",
+            )
+        ) or any(
+            getattr(self.autoencoder, component).climate_latent is not None
+            for component in ("atmosphere", "ocean")
+        ):
+            # Also preserve architecture for models assembled directly in Python,
+            # which need not have the extra records attached by load_models().
+            from .checkpoints import autoencoder_parameters, diffusion_parameters
+
+            payload["component_parameters"] = {
+                component: autoencoder_parameters(getattr(self.autoencoder, component))
+                for component in ("atmosphere", "ocean")
+            }
+            if self.transition is not None:
+                payload["transition_parameters"] = diffusion_parameters(self.transition)
         if hasattr(self, "run_identity"):
             payload["run_identity"] = self.run_identity
             payload["training_settings"] = self.training_settings

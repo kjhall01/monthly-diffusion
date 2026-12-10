@@ -162,6 +162,7 @@ def model_record(model):
         record = model.config.to_dict()
     else:
         encoder = model.autoencoder.atmosphere.encoder
+        decoder = model.autoencoder.atmosphere.decoder
         record = dict(
             variables=[asdict(variable) for variable in model.preprocessor.variables],
             centering=model.preprocessor.centering,
@@ -175,17 +176,42 @@ def model_record(model):
         )
         if encoder.refiner_mlp_ratio:
             record["refiner_mlp_ratio"] = encoder.refiner_mlp_ratio
-        if encoder.residual_film_only:
+        if encoder.film_hidden_width != encoder.width:
+            record["film_hidden_width"] = encoder.film_hidden_width
+        if encoder.film_month_width != encoder.film_hidden_width:
+            record["film_month_width"] = encoder.film_month_width
+        if encoder.film_month_depth != 2:
+            record["film_month_depth"] = encoder.film_month_depth
+        if encoder.film_co2_width is not None:
+            record["film_co2_width"] = encoder.film_co2_width
+            record["film_co2_depth"] = encoder.film_co2_depth
+        if encoder.full_path_film:
+            record["encoder_full_path_film"] = True
+        if encoder.conditioned_pooling:
+            record["encoder_conditioned_pooling"] = True
+        if encoder.variational:
+            record["variational"] = True
+        if decoder.residual_film_only:
             record["residual_film_only"] = True
+        if decoder.transfer_bypass:
+            record["transfer_bypass"] = True
+        if encoder.spatial_latent_normalization:
+            record["spatial_latent_normalization"] = True
+        if decoder.condition_transfers != decoder.transfer_bypass:
+            record["condition_transfers"] = decoder.condition_transfers
         if not encoder.condition_on_co2:
             record["condition_on_co2"] = False
         ocean_encoder = model.autoencoder.ocean.encoder
         if ocean_encoder.mask_policy != "legacy":
             record["mask_policy"] = ocean_encoder.mask_policy
+        if ocean_encoder.legacy_boolean_masks:
+            record["legacy_boolean_masks"] = True
         if model.preprocessor.ocean_support != "per_variable":
             record["ocean_support"] = model.preprocessor.ocean_support
         if model.preprocessor.centering == "gridpoint":
             record["gridpoint_std_floor"] = model.preprocessor.gridpoint_std_floor
+        if getattr(model.preprocessor, "gridpoint_scaling", "local") == "shared":
+            record["gridpoint_scaling"] = "shared"
         # Old archive records include these fields even for AE-only models.
         diffusion = getattr(model, "transition_parameters", {})
         record.update(
@@ -269,6 +295,7 @@ def model_identity(directory, *, diffusion=False):
 
 def autoencoder_parameters(model):
     encoder = model.encoder
+    decoder = model.decoder
     parameters = dict(
         width=encoder.width,
         latent_channels=encoder.latent_channels,
@@ -279,24 +306,51 @@ def autoencoder_parameters(model):
         condition_on_co2=encoder.condition_on_co2,
         mask_aware=model.mask_aware,
         refiner_mlp_ratio=encoder.refiner_mlp_ratio,
-        residual_film_only=encoder.residual_film_only,
+        residual_film_only=decoder.residual_film_only,
         mask_policy=encoder.mask_policy,
     )
     if getattr(encoder, "calendar", "monthly") != "monthly":
         parameters["calendar"] = encoder.calendar
+    # Omit new defaults so existing setup identities and archive resumes match.
+    if encoder.film_hidden_width != encoder.width:
+        parameters["film_hidden_width"] = encoder.film_hidden_width
+    if encoder.film_month_width != encoder.film_hidden_width:
+        parameters["film_month_width"] = encoder.film_month_width
+    if encoder.film_month_depth != 2:
+        parameters["film_month_depth"] = encoder.film_month_depth
+    if encoder.film_co2_width is not None:
+        parameters["film_co2_width"] = encoder.film_co2_width
+        parameters["film_co2_depth"] = encoder.film_co2_depth
+    if encoder.legacy_boolean_masks:
+        parameters["legacy_boolean_masks"] = True
+    if encoder.full_path_film:
+        parameters["encoder_full_path_film"] = True
+    if encoder.conditioned_pooling:
+        parameters["encoder_conditioned_pooling"] = True
+    if encoder.variational:
+        parameters["variational"] = True
+    if decoder.transfer_bypass:
+        parameters["transfer_bypass"] = True
+    if encoder.spatial_latent_normalization:
+        parameters["spatial_latent_normalization"] = True
+    if decoder.condition_transfers != decoder.transfer_bypass:
+        parameters["condition_transfers"] = decoder.condition_transfers
+    if model.climate_latent is not None:
+        parameters["latent_climate"] = True
     return parameters
 
 
 def diffusion_parameters(model):
+    from monthly_diffusion.diffusion import TIMESTEPS
+
     head = model.atmosphere
-    block = head.blocks[0]
     parameters = dict(
         atmosphere_latent_channels=model.atmosphere_latent_channels,
         ocean_latent_channels=model.ocean_latent_channels,
         n_latent_tokens=model.n_latent_tokens,
         width=head.hidden_channels,
         depth=head.n_layers,
-        n_heads=block.self_attention.num_heads,
+        n_heads=head.n_heads,
         ffn_ratio=model.ffn_ratio,
         time_embedding_channels=head.time_embedding_channels,
         atmosphere_tau=model.atmosphere_tau,
@@ -304,6 +358,72 @@ def diffusion_parameters(model):
         coupling=model.coupling.value,
         cross_gradients=model.cross_gradients,
     )
+    # The default DiT record is unchanged so old checkpoints/resumes still match.
+    if getattr(model, "co2_background", False):
+        parameters.update(
+            co2_background=True,
+            learn_co2_background=model.learn_co2_background,
+        )
+    if getattr(model, "predict_increments", False):
+        parameters.update(
+            predict_increments=True,
+            atmosphere_increment_mean=model.atmosphere_increment_mean,
+            atmosphere_increment_std=model.atmosphere_increment_std,
+            ocean_increment_mean=model.ocean_increment_mean,
+            ocean_increment_std=model.ocean_increment_std,
+        )
+    if model.normalize_latent_samples:
+        parameters["normalize_latent_samples"] = True
+    if model.residual_film_only:
+        parameters["residual_film_only"] = True
+    if getattr(model, "factorized_film", False):
+        parameters.update(
+            factorized_film=True,
+            static_fields=head.static_fields.detach().cpu().tolist(),
+            mesh_rotation=head.mesh_rotation,
+        )
+    if getattr(model, "context_bypass", False):
+        parameters["context_bypass"] = True
+    if getattr(model, "gated_branch_film", False):
+        parameters["gated_branch_film"] = True
+    if getattr(model, "spherical_position", False):
+        parameters.update(spherical_position=True, mesh_rotation=head.mesh_rotation)
+    if tuple(model.sampler_timesteps) != tuple(TIMESTEPS):
+        parameters["sampler_timesteps"] = model.sampler_timesteps
+    if model.denoiser == "frozen_dit":
+        parameters["denoiser"] = "frozen_dit"
+    if model.denoiser in ("factorized_frozen_dit", "low_rank_mlp"):
+        parameters.update(
+            denoiser=model.denoiser,
+            calendar_width=head.network.calendar_width,
+        )
+    if model.denoiser == "low_rank_mlp":
+        # Omit tied-width defaults so existing MLP checkpoints keep their identity.
+        if head.network.noise_width != head.hidden_channels:
+            parameters["noise_width"] = head.network.noise_width
+        if head.network.co2_width != head.hidden_channels:
+            parameters["co2_width"] = head.network.co2_width
+    if model.denoiser == "factorized_mesh_refiner":
+        parameters.update(
+            denoiser=model.denoiser,
+            calendar_width=head.network.calendar_width,
+            mesh_hops=head.network.mesh_hops,
+            mesh_rotation=head.network.mesh_rotation,
+        )
+    if model.denoiser == "unet":
+        parameters.update(
+            denoiser="unet",
+            unet_mesh_levels=head.unet.mesh_levels,
+            mesh_rotation=head.unet.mesh_rotation,
+            unet_blocks=head.unet.blocks_per_level,
+            small_mesh_attention=head.unet.attention_blocks,
+        )
+    if model.denoiser == "mesh_dit":
+        parameters.update(
+            denoiser="mesh_dit",
+            mesh_rotation=head.mesh_dit.mesh_rotation,
+            mesh_refiners=head.mesh_dit.refiners,
+        )
     # Omit the new keys for old models so existing archive/resume identities hold.
     if model.condition_on_co2:
         parameters.update(
@@ -312,4 +432,62 @@ def diffusion_parameters(model):
             co2_mean=head.co2_mean,
             co2_std=head.co2_std,
         )
+        if getattr(head, "co2_conditioning", "film") != "film":
+            parameters["co2_conditioning"] = head.co2_conditioning
+        if head.co2_transform != "standardized":
+            parameters.update(
+                co2_transform=head.co2_transform,
+                co2_reference_ppm=head.co2_reference_ppm,
+            )
+    if model.prognostic_co2:
+        co2 = model.co2_predictor
+        parameters.update(
+            prognostic_co2=True,
+            co2_head_width=co2.width,
+            co2_log_mean=co2.log_mean,
+            co2_log_std=co2.log_std,
+            co2_increment_mean=co2.increment_mean,
+            co2_increment_std=co2.increment_std,
+        )
     return parameters
+
+
+def check_diffusion_mesh(parameters, autoencoder_parameters):
+    """Spatial denoisers must use the coordinates/order of the saved AE latents."""
+    if parameters.get("denoiser") == "factorized_mesh_refiner":
+        expected_nodes = 10 * 4 ** autoencoder_parameters["mesh_levels"][-1] + 2
+        if parameters["n_latent_tokens"] != expected_nodes or tuple(
+            parameters["mesh_rotation"]
+        ) != tuple(autoencoder_parameters["rotation"]):
+            raise ValueError("Graph refiner mesh differs from the autoencoder latents")
+    if parameters.get("factorized_film", False):
+        expected_nodes = 10 * 4 ** autoencoder_parameters["mesh_levels"][-1] + 2
+        if parameters["n_latent_tokens"] != expected_nodes or tuple(
+            parameters["mesh_rotation"]
+        ) != tuple(autoencoder_parameters["rotation"]):
+            raise ValueError("Factorized FiLM statics differ from the autoencoder mesh")
+    if parameters.get("denoiser") == "mesh_dit":
+        if (
+            autoencoder_parameters["mesh_levels"][-1] != 2
+            or parameters["n_latent_tokens"] != 162
+            or tuple(parameters["mesh_rotation"])
+            != tuple(autoencoder_parameters["rotation"])
+        ):
+            raise ValueError(
+                "Mesh DiT M2 level/rotation differs from the autoencoder latents"
+            )
+    if parameters.get("spherical_position", False):
+        expected_nodes = 10 * 4 ** autoencoder_parameters["mesh_levels"][-1] + 2
+        if parameters["n_latent_tokens"] != expected_nodes or tuple(
+            parameters["mesh_rotation"]
+        ) != tuple(autoencoder_parameters["rotation"]):
+            raise ValueError("DiT spherical positions differ from the autoencoder mesh")
+    if parameters.get("denoiser", "dit") == "unet":
+        if parameters["unet_mesh_levels"][0] != autoencoder_parameters["mesh_levels"][
+            -1
+        ] or tuple(parameters["mesh_rotation"]) != tuple(
+            autoencoder_parameters["rotation"]
+        ):
+            raise ValueError(
+                "U-Net mesh level/rotation differs from the autoencoder latents"
+            )

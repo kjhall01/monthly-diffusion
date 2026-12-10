@@ -153,8 +153,14 @@ def test_gridpoint_rejects_no_supported_training_cells(tiny_data):
         )
 
 
+@pytest.mark.parametrize(
+    "centering,scaling",
+    [("gridpoint", "local"), ("gridpoint", "shared"), ("annual_zonal", "shared")],
+)
 @pytest.mark.filterwarnings("error::RuntimeWarning")
-def test_constant_ice_exception_and_physical_metrics(tiny_data, tmp_path):
+def test_constant_ice_exception_and_physical_metrics(
+    tiny_data, tmp_path, centering, scaling
+):
     from workflows.data.dataloader import ComponentStates
     from workflows.training.losses import reconstruction_mse
 
@@ -168,7 +174,10 @@ def test_constant_ice_exception_and_physical_metrics(tiny_data, tmp_path):
     fields.sic.values[:, :, 4] = np.tile([0.0, 0.5], 12)[:, None]
     fields.sic.values[12:, :, 1] = 0.2  # future changes must not refit the mask
     pre = Preprocessor(
-        [Variable("sic", "ocean")], centering="gridpoint", mask_constant_cells=True
+        [Variable("sic", "ocean")],
+        centering=centering,
+        gridpoint_scaling=scaling,
+        mask_constant_cells=True,
     )
     pre.fit_component(fields.isel(time=slice(0, 12)), "ocean", statics, co2[:12])
     stats = pre.stats["sic"]
@@ -177,13 +186,15 @@ def test_constant_ice_exception_and_physical_metrics(tiny_data, tmp_path):
     state, target, _, _ = ComponentStates(fields, "ocean", pre, co2)[12]
     assert torch.isnan(state[0, :, 1]).all()
     assert torch.all(target[0, :, 1] == 0.2)
-    # Retained SIC=1 gets a positive std floor and a finite normalized target.
-    assert torch.all(state[0, :, 2] == 0)
-    assert (stats["std"][:, 2] > 0).all()
+    # Retained SIC=1 remains a finite learning target under either center.
+    assert torch.isfinite(state[0, :, 2]).all()
+    assert np.all(np.asarray(stats["std"]) > 0)
     prediction = torch.nan_to_num(state)[None].requires_grad_()
     decoded = pre.decode_tensor(prediction, "ocean")
     assert torch.all(decoded[0, 0, :, 1] == 0)
-    assert torch.all(decoded[0, 0, :, 2] == 1)
+    torch.testing.assert_close(
+        decoded[0, 0, :, 2], torch.ones_like(decoded[0, 0, :, 2]), atol=5e-6, rtol=0
+    )
     assert torch.all(decoded[0, 0, :, 3] == 0.3)
     assert torch.isnan(decoded[0, 0, :, 0]).all()
     latitudes = torch.tensor(fields.lat.values)
@@ -196,12 +207,18 @@ def test_constant_ice_exception_and_physical_metrics(tiny_data, tmp_path):
     pre.save(tmp_path / "preprocessor.pt")
     restored = Preprocessor.load(tmp_path / "preprocessor.pt").for_component("ocean")
     assert restored.mask_constant_cells
+    assert restored.centering == centering
+    assert restored.gridpoint_scaling == scaling
     torch.testing.assert_close(
         restored.decode_tensor(prediction, "ocean"), decoded, equal_nan=True
     )
     xr_decoded = restored.decode(restored.encode(fields, "ocean"), "ocean")
     np.testing.assert_allclose(
-        xr_decoded.sic[12], decoded.detach().numpy()[0, 0], rtol=1e-6, equal_nan=True
+        xr_decoded.sic[12],
+        decoded.detach().numpy()[0, 0],
+        rtol=1e-6,
+        atol=5e-6,
+        equal_nan=True,
     )
 
 
@@ -227,14 +244,125 @@ def test_old_preprocessor_without_mask_setting(tiny_data):
     atmosphere, _, statics, co2, config = tiny_data
     pre = Preprocessor([config.variables[0]], centering="gridpoint")
     del pre.mask_constant_cells  # old pickle has no new option or mask arrays
+    del pre.gridpoint_scaling
     fields = atmosphere.copy(deep=True)
     fields.t2m.values[:, 0, 0] = 7
     pre.fit_component(fields, "atmosphere", statics, co2_values(co2, fields.time))
     assert bool(pre.stats["t2m"]["mask"][0, 0])
     assert not pre.for_component("atmosphere").mask_constant_cells
+    assert pre.for_component("atmosphere").gridpoint_scaling == "local"
     xr.testing.assert_allclose(
         pre.decode(pre.encode(fields, "atmosphere"), "atmosphere"), fields
     )
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("transform_name", ["identity", "log1p"])
+@pytest.mark.parametrize("centering", ["gridpoint", "annual_zonal"])
+def test_shared_residual_scale_masks_and_roundtrip(
+    tiny_data, tmp_path, lazy, transform_name, centering
+):
+    atmosphere, _, statics, co2, _ = tiny_data
+    values = atmosphere.t2m.values.astype(float) - 270
+    # Vary local variability and observation counts so uniform cell weighting
+    # and accidentally pooling before masking would both give different answers.
+    values[:, 8:, :] = 10 + (values[:, 8:, :] - 10) * 2
+    values[:, 0, 0] = np.nan
+    values[1:12, 0, 1] = np.nan
+    values[:12, :, 2] = 0  # excluded training constants
+    values[12:, :, 2] = 5  # future changes cannot revive this learning mask
+    values[2:12, 8:, 3] = np.nan
+    fields = xr.Dataset({"v": (atmosphere.t2m.dims, values)}, coords=atmosphere.coords)
+    variable = Variable("v", "atmosphere", transform=transform_name, scale=2)
+    training = fields.isel(time=slice(0, 12))
+    if lazy:
+        training = training.chunk({"time": 4, "lat": 6})
+    pre = Preprocessor(
+        [variable],
+        centering=centering,
+        gridpoint_scaling="shared",
+        gridpoint_std_floor=0.9,
+        mask_constant_cells=True,
+    )
+    pre.fit_component(training, "atmosphere", statics, co2[:12])
+    stats = pre.stats["v"]
+    assert np.ndim(stats["std"]) == 0  # one scalar for this variable
+    assert not stats["mask"][:, 2].any()
+    assert not stats["mask"][0, 0] and not stats["mask"][0, 1]
+    assert stats["mask"][8:, 3].all()
+
+    x = transform(values[:12], variable)
+    finite = np.isfinite(x)
+    counts = finite.sum(0)
+    center = np.where(finite, x, 0).sum(0) / counts.clip(min=1)
+    if centering == "annual_zonal":
+        center = np.where(finite, x, 0).sum((0, 2)) / counts.sum(1).clip(min=1)
+    valid = finite & stats["mask"].values
+    area = np.cos(np.deg2rad(fields.lat.values))[None, :, None]
+    broadcast_center = center[:, None] if center.ndim == 1 else center
+    residual = x - broadcast_center
+    residual_mean = (area * np.where(valid, residual, 0)).sum() / (area * valid).sum()
+    residual_square = np.where(valid, (residual - residual_mean) ** 2, 0)
+    expected = np.sqrt((area * residual_square).sum() / (area * valid).sum())
+    np.testing.assert_allclose(stats["center"], center)
+    assert stats["std"] == pytest.approx(expected, rel=1e-12)
+    encoded = pre.encode(fields, "atmosphere")
+    normalized = encoded.v.values[:12]
+    normalized_mean = np.sum(area * np.nan_to_num(normalized)) / np.sum(area * valid)
+    assert np.sum(
+        area * np.where(valid, normalized - normalized_mean, 0) ** 2
+    ) / np.sum(area * valid) == pytest.approx(1, rel=1e-6)
+    future = transform(values[12:], variable)
+    np.testing.assert_allclose(
+        encoded.v.values[12:, stats["mask"]],
+        ((future - broadcast_center) / expected)[:, stats["mask"]],
+        rtol=1e-6,
+    )
+
+    pre.save(tmp_path / "shared.pt")
+    restored = Preprocessor.load(tmp_path / "shared.pt").for_component("atmosphere")
+    assert restored.centering == centering
+    assert restored.gridpoint_scaling == "shared"
+    physical = restored.decode(encoded, "atmosphere").v
+    target = fields.v.where(stats["data_mask"]).copy(deep=True)
+    target.values[:, :, 2] = 0  # restore fitted constants, including in the future
+    xr.testing.assert_allclose(physical, target, atol=1e-5)
+    tensor = torch.tensor(encoded.v.values[:, None], requires_grad=True)
+    decoded = restored.decode_tensor(tensor, "atmosphere")
+    np.testing.assert_allclose(decoded.detach().numpy()[:, 0], physical, atol=1e-5)
+    decoded[0, 0, 4, 4].backward()
+    derivative = expected
+    if transform_name == "log1p":
+        derivative *= values[0, 4, 4] + variable.scale
+    assert tensor.grad[0, 0, 4, 4] == pytest.approx(derivative, rel=1e-6)
+
+
+def test_invalid_shared_scaling(tiny_data):
+    variable = tiny_data[-1].variables[0]
+    with pytest.raises(ValueError, match="local or shared"):
+        Preprocessor([variable], gridpoint_scaling="unknown")
+    with pytest.raises(ValueError, match="requires gridpoint"):
+        Preprocessor([variable], gridpoint_scaling="shared", centering="global")
+
+
+def test_zonal_shared_scale_retains_stationary_longitude_variance(tiny_data):
+    atmosphere, _, statics, co2, config = tiny_data
+    # The only difference between these inputs is a time-independent map.
+    fields = atmosphere.copy(deep=True)
+    fields["t2m"] = fields.t2m.astype("float64")
+    fields.t2m.values += np.linspace(-30, 30, fields.sizes["lon"])[None, None, :]
+    scales = {}
+    for centering in ("gridpoint", "annual_zonal"):
+        pre = Preprocessor(
+            [config.variables[0]],
+            centering=centering,
+            gridpoint_scaling="shared",
+            mask_constant_cells=True,
+        )
+        pre.fit_component(fields, "atmosphere", statics, co2[: len(fields.time)])
+        scales[centering] = pre.stats["t2m"]["std"]
+    assert 0.9 < scales["gridpoint"] < 1.1
+    assert scales["annual_zonal"] > 15
 
 
 def test_calendar_and_forcing():

@@ -175,6 +175,9 @@ def train_small_run(monkeypatch, run_script):
             DEPTH=config.transition_depth,
             HEADS=config.transition_heads,
             TIME_EMBEDDING_CHANNELS=config.time_embedding_channels,
+            CONDITION_ON_CO2=True,
+            CO2_DROPOUT=0.10,
+            DENOISER="dit",
         )
         return load_models(directory, device=device)
 

@@ -15,6 +15,7 @@ from monthly_diffusion.checkpoints import (
 class ModelSettings:
     variables: list[Variable] = field(default_factory=mdv1_variables)
     centering: str = "annual_zonal"
+    gridpoint_scaling: str = "local"
     gridpoint_std_floor: float = 0.05
     ae_width: int = 102
     latent_channels: int = 4
@@ -83,6 +84,8 @@ class ModelSettings:
             result.pop("ocean_support")
         if self.centering != "gridpoint":
             result.pop("gridpoint_std_floor")
+        if self.gridpoint_scaling == "local":
+            result.pop("gridpoint_scaling")
         if self.refiner_mlp_ratio == 0:
             result.pop("refiner_mlp_ratio")
         if not self.residual_film_only:

@@ -8,7 +8,12 @@ import xarray as xr
 from workflows.inference.metadata import forecast_metadata
 from workflows.data.dataloader import co2_values
 from monthly_diffusion.rollout import Forecast
-from workflows.inference.archive import prepare_archive, write_month, open_rollout
+from workflows.inference.archive import (
+    prepare_archive,
+    read_restart,
+    write_month,
+    open_rollout,
+)
 from workflows.inference.spinup import spin_up
 
 
@@ -40,6 +45,9 @@ def rollout(
         raise ValueError(
             "Saving spin-up latents requires an archive path and positive spinup_months"
         )
+    state, initial_record = (
+        read_restart(path) if resume and path is not None else (None, None)
+    )
     forecast = Forecast(
         model,
         atmos,
@@ -51,6 +59,7 @@ def rollout(
         encoded_noise_start=encoded_noise_start,
         stochastic_start=stochastic_start,
         guidance_scale=guidance_scale,
+        state=state,
     )
     metadata = forecast_metadata(
         forecast,
@@ -60,15 +69,9 @@ def rollout(
         encoded_noise_start=encoded_noise_start,
         stochastic_start=stochastic_start,
         save_spinup_latents=save_spinup_latents,
+        initial_record=initial_record,
     )
     if path is not None:
-        save_initial_state = (
-            any(
-                start is not None
-                for start in (gaussian_start, encoded_noise_start, stochastic_start)
-            )
-            or spinup_months > 0
-        )
         path = prepare_archive(
             forecast,
             path,
@@ -77,14 +80,13 @@ def rollout(
             extend=extend,
             spinup_months=spinup_months,
             save_spinup_latents=save_spinup_latents,
-            save_initial_state=save_initial_state,
+            save_initial_state=True,
         )
     spin_up(forecast, spinup_months, path=path, save_latents=save_spinup_latents)
     accumulated = []
     for _ in range(forecast.step, spinup_months + months):
         a, o = next(forecast)
-        fields = xr.merge(model.decode(a, o, co2=co2), compat="no_conflicts")
-        fields = fields.assign_coords(co2=co2_values(co2, fields.time))
+        fields = forecast.decode(a, o)
         fields.attrs.update(
             checkpoint_sha256=metadata["checkpoint_sha256"],
             seed=seed,

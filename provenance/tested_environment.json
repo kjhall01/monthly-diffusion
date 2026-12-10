@@ -1,0 +1,20 @@
+{
+  "python": "3.12.16",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "packages": {
+    "torch": "2.14.1",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1",
+    "xarray": "2026.7.0",
+    "pandas": "3.1.1",
+    "cftime": "1.6.5",
+    "dask": "2026.8.0",
+    "netCDF4": "1.7.4",
+    "zarr": "2.18.7",
+    "numcodecs": "0.15.2",
+    "matplotlib": "3.11.2",
+    "cartopy": "0.26.0",
+    "pytest": "8.4.2",
+    "pyyaml": "6.0.3"
+  }
+}

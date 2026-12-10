@@ -137,6 +137,30 @@ def co2_values(co2, time):
     )
 
 
+def latent_templates(model):
+    """Attach the model's mesh coordinates to latent outputs; no AE inference."""
+    graph = model.geometry.meshes[-1]
+    templates = []
+    for component in ("atmosphere", "ocean"):
+        # A scalar normalizer has one element even when the latent has many channels.
+        channels = getattr(model.transition, f"{component}_latent_channels")
+        templates.append(
+            xr.DataArray(
+                np.zeros((graph.n_nodes, channels), dtype="float32"),
+                dims=("node", "channel"),
+                coords=dict(
+                    node=np.arange(graph.n_nodes),
+                    channel=np.arange(channels),
+                    node_lat=("node", graph.lat.cpu().numpy()),
+                    node_lon=("node", graph.lon.cpu().numpy()),
+                ),
+                name=component,
+                attrs=dict(coordinate_system="fixed_transition_normalized", units="1"),
+            )
+        )
+    return templates
+
+
 @torch.no_grad()
 def initialize_history(
     model,
@@ -212,29 +236,11 @@ def initialize_history(
             (first - np.timedelta64(k, "M")).astype("datetime64[ns]") for k in (1, 2)
         ]
         rng = np.random.default_rng(seed)  # Separate from diffusion's Torch RNG stream.
-        history, templates = [], []
-        graph = model.geometry.meshes[-1]
-        for component in ("atmosphere", "ocean"):
-            channels = model.latent_normalizers[component].mean.numel()
-            shape = (members, 2, graph.n_nodes, channels)
+        history, templates = [], latent_templates(model)
+        for template in templates:
+            shape = (members, 2, *template.shape)
             values = rng.standard_normal(shape).astype("float32")
             history.append(torch.from_numpy(values).to(model.device))
-            templates.append(
-                xr.DataArray(
-                    np.zeros(shape[2:], dtype="float32"),
-                    dims=("node", "channel"),
-                    coords=dict(
-                        node=np.arange(graph.n_nodes),
-                        channel=np.arange(channels),
-                        node_lat=("node", graph.lat.cpu().numpy()),
-                        node_lon=("node", graph.lon.cpu().numpy()),
-                    ),
-                    name=component,
-                    attrs=dict(
-                        coordinate_system="fixed_transition_normalized", units="1"
-                    ),
-                )
-            )
         if encoded_noise_start is not None or stochastic_start is not None:
             # FIELD noise after trained transforms/centering/scaling, not
             # noise in kelvin/metres/etc. Either unit Gaussian, or scaled
@@ -247,9 +253,7 @@ def initialize_history(
             months = month_features(dates).to(model.device)
             ppm = co2_values(co2, dates)
             forcing = torch.tensor(
-                (
-                    (ppm - model.preprocessor.co2_mean) / model.preprocessor.co2_std
-                ).values,
+                model.preprocessor.encode_co2(ppm).values,
                 dtype=torch.float32,
                 device=model.device,
             )[:, None]
@@ -317,7 +321,9 @@ def initialize_history(
                         forcing,
                         node_mask=mask,
                     )
-                    z = model.latent_normalizers[component].normalize(z)
+                    z = model.latent_normalizers[component].normalize(
+                        z, months=dates.dt.month.values
+                    )
                     if not torch.isfinite(z).all():
                         raise FloatingPointError(
                             "Encoded noise produced nonfinite latent histories"
@@ -347,17 +353,33 @@ class Forecast:
         encoded_noise_start=None,
         stochastic_start=None,
         guidance_scale=1.0,
+        state=None,
     ):
         self.model = model
         self.co2 = co2
         self.members = members
         self.seed = seed
         self.condition_on_co2 = getattr(model.transition, "condition_on_co2", False)
+        self.co2_background = getattr(model.transition, "co2_background", False)
+        self.prognostic_co2 = getattr(model.transition, "prognostic_co2", False)
         self.guidance_scale = float(guidance_scale)
         if not np.isfinite(self.guidance_scale) or self.guidance_scale < 0:
             raise ValueError("guidance_scale must be finite and nonnegative")
         if self.guidance_scale != 1 and not self.condition_on_co2:
             raise ValueError("CO2 guidance requires a CO2-conditioned diffusion model")
+        if state is not None:
+            # Resume the actual latent trajectory, persistent noise and RNG.
+            # Neither the original observations nor decoded fields are encoded.
+            self.templates = latent_templates(model)
+            if len(state["history"]) != 2:
+                raise ValueError("Restart needs atmosphere and ocean latent histories")
+            for history, template in zip(state["history"], self.templates):
+                if history.shape != (members, 2, *template.shape):
+                    raise ValueError(
+                        "Restart latent shape differs from the model/member dimensions"
+                    )
+            self.load_state_dict(state)
+            return
         (self.history, self.templates, self.times, self.cycle_months, self.rng) = (
             initialize_history(
                 model,
@@ -373,6 +395,18 @@ class Forecast:
         )
         self.noise = (None, None)
         self.step = 0
+        if self.prognostic_co2:
+            dates = list(reversed(self.times))  # previous, current
+            ppm = co2_values(
+                co2, xr.DataArray(dates, dims="time", coords={"time": dates})
+            )
+            self.co2_history = (
+                torch.tensor(
+                    ppm.values, dtype=self.history[0].dtype, device=model.device
+                )
+                .expand(members, -1)
+                .clone()
+            )
 
     def __iter__(self):
         return self
@@ -382,9 +416,7 @@ class Forecast:
         model = self.model
         time = next_month(self.times[0])
         time_array = xr.DataArray([time], dims="time", coords={"time": [time]})
-        ppm = co2_values(
-            self.co2, time_array
-        )  # fail before consuming RNG if forcing is missing
+        ppm = None if self.prognostic_co2 else co2_values(self.co2, time_array)
         dates = xr.DataArray(
             self.times + [time], dims="time", coords={"time": self.times + [time]}
         )
@@ -400,13 +432,34 @@ class Forecast:
         restore_rng(self.rng)
         try:
             model.transition.eval()
-            if self.condition_on_co2:
+            if self.prognostic_co2:
+                predicted_co2 = model.transition.predict_co2(
+                    self.co2_history, ah, oh, calendar
+                )
+            if self.co2_background:
+                # Saved histories/times are current, previous. The background
+                # API accepts forcing in chronological previous, current order.
+                history_dates = dates.isel(time=[1, 0])
+                history_ppm = torch.as_tensor(
+                    co2_values(self.co2, history_dates).values,
+                    dtype=ah.dtype,
+                    device=model.device,
+                ).expand(self.members, -1)
                 a, o, na, no = model.transition.sample(
                     calendar,
                     ah,
                     oh,
                     previous_noise=self.noise,
                     co2=float(ppm.values[0]),
+                    co2_history=history_ppm,
+                )
+            elif self.condition_on_co2:
+                a, o, na, no = model.transition.sample(
+                    calendar,
+                    ah,
+                    oh,
+                    previous_noise=self.noise,
+                    co2=predicted_co2 if self.prognostic_co2 else float(ppm.values[0]),
                     guidance_scale=self.guidance_scale,
                 )
             else:
@@ -417,6 +470,10 @@ class Forecast:
         finally:
             restore_rng(external_rng)
         self.noise = na, no
+        if self.prognostic_co2:
+            self.co2_history = torch.stack(
+                (self.co2_history[:, 1], predicted_co2), dim=1
+            )
         self.history = [
             torch.stack((a, self.history[0][:, 0]), 1),
             torch.stack((o, self.history[1][:, 0]), 1),
@@ -427,6 +484,8 @@ class Forecast:
         for value, template in zip((a, o), self.templates):
             coords = {k: v for k, v in template.coords.items() if k != "time"}
             coords.update(time=[time], member=np.arange(self.members))
+            if self.prognostic_co2:
+                coords["co2"] = (("time", "member"), predicted_co2.cpu().numpy()[None])
             outputs.append(
                 xr.DataArray(
                     value.cpu().numpy()[None],
@@ -439,11 +498,19 @@ class Forecast:
         if self.step <= self.cycle_months:
             # One physical projection, exactly as tested: only replace current,
             # not previous, and keep diffusion/AR1 noise and RNG continuous.
-            fields = model.decode(*outputs, co2=self.co2)
+            fields = self.decode(*outputs)
             projected = [[], []]
             for member in range(self.members):
                 encoded = model.encode(
-                    *(ds.isel(member=member, drop=True) for ds in fields), co2=self.co2
+                    *(
+                        fields[names].isel(member=member, drop=True)
+                        for names in model.names.values()
+                    ),
+                    co2=(
+                        float(predicted_co2[member])
+                        if self.prognostic_co2
+                        else self.co2
+                    ),
                 )
                 for i, z in enumerate(encoded):
                     if not np.isfinite(z.values).all():
@@ -457,6 +524,30 @@ class Forecast:
                 )
         return tuple(outputs)
 
+    def decode(self, atmosphere, ocean):
+        """Decode a yielded latent pair with the CO2 that actually conditioned it."""
+        if not self.prognostic_co2:
+            fields = xr.merge(
+                self.model.decode(atmosphere, ocean, co2=self.co2),
+                compat="no_conflicts",
+            )
+            return fields.assign_coords(co2=co2_values(self.co2, fields.time))
+        xr.testing.assert_equal(atmosphere.co2, ocean.co2)
+        fields = []
+        # Each member can predict its own CO2 through its climate history.
+        for member in range(self.members):
+            ppm = atmosphere.co2.isel(member=member, drop=True)
+            a = atmosphere.isel(member=member, drop=True).drop_vars("co2")
+            o = ocean.isel(member=member, drop=True).drop_vars("co2")
+            decoded = xr.merge(self.model.decode(a, o, co2=ppm), compat="no_conflicts")
+            fields.append(decoded.expand_dims(member=[member]))
+        result = xr.concat(fields, dim="member").assign_coords(co2=atmosphere.co2)
+        result.co2.attrs.update(
+            units="ppm", description="Autoregressively predicted CO2"
+        )
+        result.attrs["co2_mode"] = "prognostic"
+        return result
+
     def state_dict(self):
         state = dict(
             history=[v.cpu() for v in self.history],
@@ -469,11 +560,28 @@ class Forecast:
             state["cycle_months"] = self.cycle_months
         if self.condition_on_co2:
             state["guidance_scale"] = self.guidance_scale
+        if self.prognostic_co2:
+            state["co2_history"] = self.co2_history.cpu()
         return state
 
     def load_state_dict(self, state):
+        if self.prognostic_co2 != ("co2_history" in state):
+            raise ValueError("Restart CO2 state differs from the transition model")
+        if self.prognostic_co2:
+            co2 = state["co2_history"]
+            if (
+                co2.shape != (self.members, 2)
+                or not torch.isfinite(co2).all()
+                or (co2 <= 0).any()
+            ):
+                raise ValueError(
+                    "Restart needs positive finite CO2 history with shape (members, 2)"
+                )
+            self.co2_history = co2.to(self.model.device)
         if state.get("guidance_scale", 1.0) != self.guidance_scale:
-            raise ValueError("Cannot change guidance_scale when resuming a forecast")
+            raise ValueError(
+                "guidance_scale differs from archive; cannot change it on resume"
+            )
         self.history = [v.to(self.model.device) for v in state["history"]]
         self.noise = tuple(
             None if v is None else v.to(self.model.device) for v in state["noise"]

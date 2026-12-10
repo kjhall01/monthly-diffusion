@@ -11,6 +11,7 @@ import hashlib
 import numpy as np
 import xarray as xr
 import zarr
+from workflows.data.sources import resolve_state_path, open_netcdf_dataset
 
 
 class ClimateArchive:
@@ -31,15 +32,20 @@ class ClimateArchive:
             self.members = first.member.values
         else:
             self.record = {}
-            first = xr.open_zarr(self.paths[0], chunks=None, consolidated=True)
+            # Retain recorded paths for provenance; use converted files for I/O.
+            storage_paths = [resolve_state_path(path) for path in self.paths]
+            first = self.open_reference(storage_paths[0])
             self.time = first.time.load().copy()
             self.members = []
-            for path in self.paths:
-                with xr.open_zarr(path, chunks=None, consolidated=True) as ds:
+            for path in storage_paths:
+                with self.open_reference(path) as ds:
                     if not ds.time.equals(first.time) or not ds.lat.equals(first.lat) or not ds.lon.equals(first.lon):
                         raise ValueError(f"Reference coordinates disagree: {path}")
                     self.members.append(ds.attrs["member_id"])
-                self.stores.append(zarr.open_consolidated(str(path), mode="r"))
+                self.stores.append(
+                    zarr.open_consolidated(str(path), mode="r")
+                    if path.is_dir() else open_netcdf_dataset(path)
+                )
             if len(set(self.members)) != len(self.members):
                 raise ValueError("Duplicate reference member IDs")
         self.lat, self.lon = first.lat.values.copy(), first.lon.values.copy()
@@ -67,6 +73,19 @@ class ClimateArchive:
         self.keys = self.time.dt.year.values*12 + self.time.dt.month.values
         if np.any(np.diff(self.keys) != 1):
             raise ValueError("Archive dates must be consecutive unique months")
+
+    @staticmethod
+    def open_reference(path):
+        """Open metadata without loading a multi-century reference dataset."""
+        if path.is_dir():
+            return xr.open_zarr(path, chunks=None, consolidated=True)
+        return open_netcdf_dataset(path)
+
+    def close(self):
+        """Release NetCDF handles when finished with a reference archive."""
+        for store in self.stores:
+            if isinstance(store, xr.Dataset):
+                store.close()
 
     @lru_cache(maxsize=128)
     def shard(self, index):
@@ -101,11 +120,12 @@ class ClimateArchive:
             pieces = []
             for group in self.stores:
                 if variable == "sivol":
-                    c, h = group["sic"][selection], group["sit"][selection]
+                    c = np.asarray(group["sic"][selection])
+                    h = np.asarray(group["sit"][selection])
                     value = np.where(c > 1.e-6, c*h, 0.)
                     value[~np.isfinite(c)] = np.nan
                 else:
-                    value = group[source][selection]
+                    value = np.asarray(group[source][selection])
                 pieces.append(value)
             values = np.stack(pieces)
         if self.ocean_support is not None and variable in self.ocean_variables:
@@ -118,3 +138,32 @@ class ClimateArchive:
     def blocks(self, indices, size=12):
         for start in range(0, len(indices), size):
             yield np.asarray(indices[start:start+size])
+
+    def lazy_field(self, variable, *, block_months=12):
+        """Expose one field with one read task per block, rather than per grid tile.
+
+        Slicing a year then computing it reads only those monthly shards. This
+        keeps multi-century diagnostics from repeatedly optimizing a graph of
+        every native Zarr tile in the whole archive.
+        """
+        import dask.array as da
+        from dask import delayed
+
+        if block_months < 1:
+            raise ValueError("block_months must be positive")
+        pieces = []
+        for indices in self.blocks(np.arange(len(self.time)), size=block_months):
+            values = delayed(np.asarray)(delayed(self.read)(variable, indices))
+            pieces.append(da.from_delayed(
+                values,
+                shape=(len(self.members), len(indices), len(self.lat), len(self.lon)),
+                dtype=np.float64,
+            ))
+        return xr.DataArray(
+            da.concatenate(pieces, axis=1),
+            dims=("member", "time", "lat", "lon"),
+            coords=dict(member=self.members, time=self.time.values,
+                        lat=self.lat, lon=self.lon),
+            name=variable,
+            attrs=dict(units=self.units.get(variable, "")),
+        ).transpose("time", "member", "lat", "lon")

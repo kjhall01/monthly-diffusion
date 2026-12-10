@@ -24,6 +24,52 @@ def open_rollout(path):
     )
 
 
+def read_restart(path):
+    """Read saved latents/noise/RNG and the original identity, without inference."""
+    path = Path(path)
+    if not (path / "forecast.json").exists():
+        return None, None
+    record = json.loads((path / "forecast.json").read_text())
+    shards = sorted(path.glob("month-*.zarr"))
+    if shards:
+        if [p.name for p in shards] != [
+            f"month-{i:06d}.zarr" for i in range(1, len(shards) + 1)
+        ]:
+            raise ValueError("Forecast archive has missing monthly shards")
+        state = load_checkpoint(
+            shards[-1] / "forecast_state.pt", weights_only=False, map_location="cpu"
+        )
+        if state["step"] != len(shards) + record.get("spinup_months", 0):
+            raise ValueError("Restart step differs from the saved monthly archive")
+        if (
+            len(shards) > record["months"]
+            or str(state["times"][0])[:19]
+            != record["valid_times"][len(shards) - 1][:19]
+        ):
+            raise ValueError(
+                "Restart date differs from the last archived forecast month"
+            )
+        return state, record
+    # A run interrupted during spin-up may not have any decoded months yet.
+    blocks = sorted((path / "spinup_latents").glob("year-*.pt"))
+    if blocks:
+        return (
+            load_checkpoint(blocks[-1], weights_only=False, map_location="cpu")[
+                "state"
+            ],
+            record,
+        )
+    for filename in ("spinup_state.pt", "initial_state.pt"):
+        if (path / filename).exists():
+            return (
+                load_checkpoint(
+                    path / filename, weights_only=False, map_location="cpu"
+                ),
+                record,
+            )
+    return None, None
+
+
 def prepare_archive(
     forecast,
     path,
@@ -161,7 +207,11 @@ def prepare_archive(
         xr.testing.assert_equal(
             archived_support.astype(bool), support.astype(bool).rename("ocean_support")
         )
-    if save_initial_state and not (path / "initial_state.pt").exists():
+    if (
+        save_initial_state
+        and initial_state["step"] == 0
+        and not (path / "initial_state.pt").exists()
+    ):
         # Keep the initial random histories for audit, not decoded spin-up fields.
         torch.save(initial_state, path / "initial_state.pt")
     if save_spinup_latents:
@@ -185,7 +235,9 @@ def prepare_archive(
             forecast.load_state_dict(state)
     elif forecast.step == 0 and (path / "spinup_state.pt").exists():
         forecast.load_state_dict(
-            load_checkpoint(path / "spinup_state.pt", weights_only=False, map_location="cpu")
+            load_checkpoint(
+                path / "spinup_state.pt", weights_only=False, map_location="cpu"
+            )
         )
     return path
 

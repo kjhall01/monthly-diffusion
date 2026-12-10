@@ -87,12 +87,15 @@ def test_tensor_inverse_and_original_physical_targets(tiny_data, tmp_path, cente
     )
 
 
-@pytest.mark.parametrize("centering", ["annual_zonal", "gridpoint"])
+@pytest.mark.parametrize(
+    "centering,scaling",
+    [("annual_zonal", "local"), ("gridpoint", "local"), ("gridpoint", "shared")],
+)
 @pytest.mark.parametrize(
     "fields", ["temperature", "radiation_and_ice", "precipitation_and_constants"]
 )
 def test_scripts_log_physical_rmse_and_export_owned_state(
-    tiny_data, tmp_path, run_script, centering, fields
+    tiny_data, tmp_path, run_script, centering, scaling, fields
 ):
     atmosphere, ocean, statics, co2, _ = tiny_data
     names = ("t2m", "sst")
@@ -128,6 +131,7 @@ def test_scripts_log_physical_rmse_and_export_owned_state(
         EPOCHS=1,
         BATCH_SIZE=5,
         CENTERING=centering,
+        SCALING=scaling,
         MASK_CONSTANT_CELLS=centering == "gridpoint",
     )
     for component, name in zip(("atmosphere", "ocean"), names):
@@ -149,13 +153,13 @@ def test_scripts_log_physical_rmse_and_export_owned_state(
         assert network.encoder.mask_policy == network.decoder.mask_policy == "support"
         assert network.latent_normalizer.fitted
         assert network.preprocessor.centering == centering
+        assert network.preprocessor.gridpoint_scaling == scaling
         spec = network.preprocessor.variables[0]
         assert spec.transform == ("log1p" if name == "mtpr" else "identity")
         if name == "mtpr":
             assert spec.scale == 1 / 86400
         if centering == "gridpoint":
             stats = network.preprocessor.stats[name]
-            assert stats["std"].dims == ("lat", "lon")
             raw = result["training_fields"][name].astype("float64")
             if name == "mtpr":
                 raw = np.log1p(raw * 86400)
@@ -163,13 +167,28 @@ def test_scripts_log_physical_rmse_and_export_owned_state(
                 stats["center"].where(stats["mask"]),
                 raw.mean("time").where(stats["mask"]),
             )
-            xr.testing.assert_allclose(
-                stats["std"].where(stats["mask"]),
-                raw.fillna(0)
-                .std("time")
-                .clip(min=stats["std_floor"])
-                .where(stats["mask"]),
-            )
+            if scaling == "local":
+                assert stats["std"].dims == ("lat", "lon")
+                xr.testing.assert_allclose(
+                    stats["std"].where(stats["mask"]),
+                    raw.fillna(0)
+                    .std("time")
+                    .clip(min=stats["std_floor"])
+                    .where(stats["mask"]),
+                )
+            else:
+                assert np.ndim(stats["std"]) == 0
+                area = np.cos(np.deg2rad(raw.lat))
+                expected_scale = (
+                    float(
+                        ((raw - raw.mean("time")) ** 2)
+                        .where(stats["mask"])
+                        .weighted(area)
+                        .mean()
+                    )
+                    ** 0.5
+                )
+                assert stats["std"] == pytest.approx(expected_scale, rel=1e-12)
         assert [v.name for v in network.preprocessor.variables] == [name]
         validation = result["validation_fields"]
         xr.testing.assert_allclose(

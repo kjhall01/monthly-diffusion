@@ -42,6 +42,8 @@ def check_component_data(
 
 def check_resume_settings(previous, current):
     """Epoch limit/patience may change on resume; optimizer and objective may not."""
+    # Old runs used no jitter, or one shared perturbation for encoder and decoder.
+    previous = {"co2_jitter_ppm": 0.0, "co2_jitter_target": "both", **previous}
     for name, value in current.items():
         if (
             name not in ("epochs", "patience", "min_delta")

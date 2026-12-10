@@ -13,6 +13,7 @@ from monthly_diffusion.checkpoints import (
     load_checkpoint,
     autoencoder_parameters,
     diffusion_parameters,
+    check_diffusion_mesh,
 )
 from monthly_diffusion.checkpoints import (
     load_autoencoder_weights,
@@ -65,6 +66,14 @@ def save_autoencoder_setup(
             or saved["preprocessor"].ocean_support != preprocessor.ocean_support
             or getattr(saved["preprocessor"], "mask_constant_cells", False)
             != getattr(preprocessor, "mask_constant_cells", False)
+            or tuple(getattr(saved["preprocessor"], "keep_constant_variables", ()))
+            != tuple(getattr(preprocessor, "keep_constant_variables", ()))
+            or getattr(saved["preprocessor"], "gridpoint_scaling", "local")
+            != getattr(preprocessor, "gridpoint_scaling", "local")
+            or getattr(saved["preprocessor"], "co2_transform", "standardized")
+            != getattr(preprocessor, "co2_transform", "standardized")
+            or getattr(saved["preprocessor"], "co2_reference_ppm", 280.0)
+            != getattr(preprocessor, "co2_reference_ppm", 280.0)
             or (
                 preprocessor.centering == "gridpoint"
                 and saved["preprocessor"].gridpoint_std_floor
@@ -100,8 +109,11 @@ def save_diffusion_setup(directory, model, *, training_co2=None, validation_co2=
             for component in ("atmosphere", "ocean")
         },
     )
+    for component in ("atmosphere", "ocean"):
+        saved = load_checkpoint(directory.parent / component / "model.pt")
+        check_diffusion_mesh(record["parameters"], saved["parameters"])
     path = directory / "setup.pt"
-    if model.condition_on_co2:
+    if model.condition_on_co2 or getattr(model, "co2_background", False):
         if training_co2 is None or validation_co2 is None:
             raise ValueError("Save the exact training/validation CO2 used by diffusion")
         record["co2_ppm"] = dict(
@@ -131,6 +143,11 @@ def load_training_progress(
     validation_seeds,
     rollout_steps=None,
     loss_weight=None,
+    co2_jitter_ppm=0.0,
+    co2_jitter_target="both",
+    objective_digest=None,
+    co2_loss_weight=1.0,
+    reconstruction_loss="equal_variable_area_mse",
 ):
     """Read counters/weights/optimizer/RNG; return zero counters for a fresh run."""
     directory = Path(directory)
@@ -148,20 +165,38 @@ def load_training_progress(
     )
     if isinstance(model, Autoencoder):
         options["validation_seed"] = validation_seeds[0]
+        options["co2_jitter_ppm"] = co2_jitter_ppm
+        options["co2_jitter_target"] = co2_jitter_target
         # Old weighted losses have a different scale and checkpoint ranking.
-        options["reconstruction_loss"] = "equal_variable_area_mse"
+        options["reconstruction_loss"] = reconstruction_loss
     else:
         options.update(
             validation_seeds=tuple(validation_seeds),
             rollout_steps=rollout_steps,
             loss_weight=loss_weight,
+            co2_jitter_ppm=co2_jitter_ppm,
         )
     progress = TrainingProgress()
+    if objective_digest is not None:
+        options["objective_digest"] = objective_digest
+    if getattr(model, "prognostic_co2", False):
+        options["co2_loss_weight"] = co2_loss_weight
+        options["co2_objective"] = "autoregressive_log_increment_scaled_mse_v1"
     if (directory / "model.pt").exists():
         if not resume:
             raise FileExistsError(
                 "Selected model already exists; use a new run or RESUME=True"
             )
+        saved = load_checkpoint(directory / "model.pt")
+        jitter_settings = {"co2_jitter_ppm": co2_jitter_ppm}
+        if isinstance(model, Autoencoder):
+            jitter_settings["co2_jitter_target"] = co2_jitter_target
+        if objective_digest is not None:
+            jitter_settings["objective_digest"] = objective_digest
+        if getattr(model, "prognostic_co2", False):
+            jitter_settings["co2_loss_weight"] = co2_loss_weight
+            jitter_settings["co2_objective"] = options["co2_objective"]
+        check_resume_settings(saved["training_settings"], jitter_settings)
         return progress
     latest = directory / "latest.pt"
     if latest.exists():
@@ -276,6 +311,7 @@ def select_best_weights(directory, model):
             parameters=setup["parameters"],
             setup_digest=file_digest(directory / "setup.pt"),
             training_settings=load_checkpoint(directory / "training_options.pt"),
+            kind=setup.get("kind"),
         )
     selected = load_checkpoint(path, map_location=next(model.parameters()).device)
     if selected["setup_digest"] != file_digest(directory / "setup.pt"):
@@ -294,8 +330,12 @@ def save_latent_cache(
     directory = Path(directory)
     checkpoints.atomic_save(
         dict(
-            training=normalizer.normalize(training),
-            validation=normalizer.normalize(validation),
+            training=normalizer.normalize(
+                training, months=training_time.dt.month.values
+            ),
+            validation=normalizer.normalize(
+                validation, months=validation_time.dt.month.values
+            ),
             normalizer=normalizer,
             training_time=training_time,
             validation_time=validation_time,

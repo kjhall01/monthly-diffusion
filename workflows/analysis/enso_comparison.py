@@ -1,10 +1,9 @@
 """Matched-period Niño3.4 diagnostics in physical units for four data sources.
 
-Anomalization is supplied by enso_diversity.regional_trajectory_anomalies:
-each individual trajectory loses a jointly fitted monthly mean and linear
-trend over the common analysis interval. No ensemble mean is subtracted and
-no index is standardized. This permits the same treatment of single-trajectory
-reanalysis and ensemble simulations. It is descriptive, not forecast skill.
+Anomalization is supplied by the caller. Ensemble diagnostics subtract the
+time-matched ensemble mean; older trajectory comparisons fit a seasonal cycle
+and linear trend. This module does neither: it preserves the supplied physical
+amplitude and records its anomaly definition. It is descriptive, not forecast skill.
 """
 from pathlib import Path
 import calendar
@@ -73,7 +72,12 @@ def plot_enso_comparison(statistics, config, path, coverage):
     with plt.rc_context({"font.family": "DejaVu Sans", "font.size": 10.5,
                          "axes.labelsize": 11, "pdf.fonttype": 42}):
         fig, axes = plt.subplots(1, 4, figsize=config.get("figsize", [17.6, 4.9]))
-        fig.subplots_adjust(left=.055, right=.987, top=.86, bottom=.25, wspace=.32)
+        fig.subplots_adjust(left=.055, right=.987, top=config.get("top", .86),
+                            bottom=config.get("bottom", .25), wspace=.32)
+        title = f"Niño-3.4 | {coverage[0]}–{coverage[1]}"
+        if config.get("anomaly_label"):
+            title += "\n" + config["anomaly_label"]
+        fig.suptitle(title, y=.98)
         for j, ax in enumerate(axes):
             ax.set_title(f"{chr(97+j)})", loc="left", fontsize=12, weight="bold", pad=12)
             ax.tick_params(direction="out", length=3, labelsize=9)
@@ -108,8 +112,8 @@ def plot_enso_comparison(statistics, config, path, coverage):
         axes[3].set(xlabel="Calendar month", ylabel="Monthly SD / overall SD", xlim=(.7, 12.3))
         axes[3].set_xticks(range(1, 13), [calendar.month_abbr[i][0] for i in range(1, 13)])
         handles = [Line2D([], [], color=s["color"], lw=2.7, label=s["label"]) for s in config["sources"].values()]
-        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.51, .055),
-                   ncol=4, frameon=False, fontsize=11, columnspacing=2.0, handlelength=2.3)
+        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.51, config.get("legend_y", .055)),
+                   ncol=config.get("legend_columns", 4), frameon=False, fontsize=11, columnspacing=2.0, handlelength=2.3)
         path = Path(path)
         for ext in ("png", "pdf"):
             fig.savefig(path.with_suffix("."+ext), dpi=config.get("dpi", 400), bbox_inches="tight", facecolor="white")

@@ -65,3 +65,18 @@ def load_training_latents(directory):
         atmosphere["training_time"],
         atmosphere["validation_time"],
     )
+
+
+def load_latent_mesh_rotation(directory):
+    """Read the fixed AE mesh orientation without constructing either network."""
+    rotations = [
+        tuple(
+            load_checkpoint(Path(directory) / component / "model.pt")["parameters"][
+                "rotation"
+            ]
+        )
+        for component in ("atmosphere", "ocean")
+    ]
+    if rotations[0] != rotations[1]:
+        raise ValueError("Both AEs must use the same latent mesh rotation")
+    return rotations[0]

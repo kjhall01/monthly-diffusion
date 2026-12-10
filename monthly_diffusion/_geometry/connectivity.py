@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import logging
+from collections import deque
 from typing import Literal
 
 import torch
@@ -94,6 +95,63 @@ def build_mesh_adjacency_map(
     return graph_map
 
 
+def build_k_hop_mesh_map(mesh, faces, *, hops=1, name="mesh_k_hop"):
+    """Connect each latent node to every distinct node within ``hops`` edges.
+
+    Count shortest paths on the original triangular mesh, not geographic-radius
+    guesses or repeated walks. Every neighbor appears once, in both directions;
+    the residual connection supplies the node itself. Build this once on CPU.
+    These small latent meshes also permit an exact graph-diameter diagnostic.
+    """
+    if type(hops) is not int or hops < 1:
+        raise ValueError("hops must be a positive integer")
+    adjacent = build_mesh_adjacency_map(mesh, faces, bidirectional=True)
+    neighbors = [[] for _ in range(mesh.n_nodes)]
+    for sender, receiver in zip(
+        adjacent.edge_set.sender.tolist(), adjacent.edge_set.receiver.tolist()
+    ):
+        neighbors[sender].append(receiver)
+    pairs, diameter = [], 0
+    for source in range(mesh.n_nodes):
+        distances = [-1] * mesh.n_nodes
+        distances[source] = 0
+        queue = deque([source])
+        while queue:
+            current = queue.popleft()
+            for target in neighbors[current]:
+                if distances[target] < 0:
+                    distances[target] = distances[current] + 1
+                    queue.append(target)
+        if min(distances) < 0:
+            raise ValueError("The latent mesh must be connected")
+        diameter = max(diameter, max(distances))
+        pairs.extend(
+            (source, target)
+            for target, distance in enumerate(distances)
+            if 0 < distance <= hops
+        )
+    if not pairs:
+        raise ValueError("The latent mesh must have neighboring nodes")
+    sender, receiver = torch.tensor(pairs, dtype=torch.long).T
+    metadata = dict(
+        kind="mesh_k_hop",
+        hops=hops,
+        base_diameter=diameter,
+        global_depth=math.ceil(diameter / hops),
+        bidirectional=True,
+    )
+    edges = EdgeSet(
+        name=name,
+        sender=sender,
+        receiver=receiver,
+        edge_attr=compute_edge_features(mesh.xyz, mesh.xyz, sender, receiver),
+        metadata=metadata,
+    )
+    return SphericalMap(
+        name=name, source=mesh, target=mesh, edge_set=edges, metadata=metadata
+    )
+
+
 def build_radius_map(
     source: SphericalGraph,
     target: SphericalGraph,
@@ -181,9 +239,11 @@ def build_radius_map(
         "radius": float(chord_radius),
         "radius_units": "unit_sphere_chord",
         "radius_meters": resolved_radius_meters,
-        "earth_radius_meters": None
-        if radius_metadata["mode"] == "unit_sphere_chord"
-        else float(earth_radius_meters),
+        "earth_radius_meters": (
+            None
+            if radius_metadata["mode"] == "unit_sphere_chord"
+            else float(earth_radius_meters)
+        ),
         "max_neighbors": max_neighbors,
         **radius_metadata,
     }

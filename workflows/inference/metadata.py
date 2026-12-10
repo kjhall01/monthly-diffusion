@@ -6,6 +6,7 @@ import json
 import numpy as np
 import xarray as xr
 from workflows.data.dataloader import next_month, co2_values
+from monthly_diffusion.diffusion import TIMESTEPS
 
 
 def forecast_metadata(
@@ -17,6 +18,7 @@ def forecast_metadata(
     encoded_noise_start=None,
     stochastic_start=None,
     save_spinup_latents=False,
+    initial_record=None,
 ):
     """Validate forcing coverage and record everything needed to identify a trajectory."""
     model, co2, members, seed = (
@@ -25,36 +27,78 @@ def forecast_metadata(
         forecast.members,
         forecast.seed,
     )
-    dates, date = [], forecast.times[0]
+    # On resume the saved latent state is authoritative. Reuse its original
+    # initialization identity, but recompute model/settings/forcing checks.
+    initial_times = forecast.times
+    if initial_record is not None:
+        original_dates = initial_record.get(
+            "initialization_history_times", [initial_record["initialization_time"]]
+        )
+        initial_times = [
+            xr.coding.times.decode_cf_datetime(
+                [0], f"days since {date}", calendar=initial_record["calendar"]
+            )[0]
+            for date in original_dates
+        ]
+    dates, date = [], initial_times[0]
     for _ in range(spinup_months + months):
         date = next_month(date)
         dates.append(date)
     times = xr.DataArray(dates, dims="time", coords={"time": dates})
-    all_forcing = co2_values(
-        co2, times
-    )  # Validate spin-up AND saved-month coverage before any draws.
+    # A prognostic run uses forcing only for its two initialization months.
+    all_forcing = None if forecast.prognostic_co2 else co2_values(co2, times)
     dates = dates[spinup_months:]
-    forcing = all_forcing.isel(time=slice(spinup_months, None))
-    initial_digest = hashlib.sha256()
-    for h in forecast.history:
-        initial_digest.update(h.cpu().numpy().tobytes())
+    forcing = (
+        None
+        if all_forcing is None
+        else all_forcing.isel(time=slice(spinup_months, None))
+    )
+    if initial_record is None:
+        initial_digest = hashlib.sha256()
+        for h in forecast.history:
+            initial_digest.update(h.cpu().numpy().tobytes())
+        if forecast.prognostic_co2:
+            initial_digest.update(forecast.co2_history.cpu().numpy().tobytes())
+        initial_sha256 = initial_digest.hexdigest()
+        initial_time = str(forecast.times[0])
+    else:
+        initial_sha256 = initial_record["initialization_sha256"]
+        initial_time = initial_record["initialization_time"]
     metadata = dict(
         format_version=1,
         checkpoint_sha256=model.weight_digest(),
-        initialization_sha256=initial_digest.hexdigest(),
-        initialization_time=str(forecast.times[0]),
+        initialization_sha256=initial_sha256,
+        initialization_time=initial_time,
         seed=seed,
         members=members,
         months=months,
         valid_times=[str(t) for t in dates],
-        co2_ppm=forcing.values.tolist(),
+        co2_ppm=[] if forcing is None else forcing.values.tolist(),
         config=model_record(model),
         calendar=str(times.dt.calendar),
         runtime_device=str(model.device),
-        sampler="DPM-Solver++ 2M midpoint; 999,674,373,120,29,6,0",
+        sampler="DPM-Solver++ 2M midpoint; "
+        + ",".join(
+            str(step)
+            for step in getattr(model.transition, "sampler_timesteps", TIMESTEPS)
+        ),
     )
+    if forecast.prognostic_co2:
+        history_dates = xr.DataArray(
+            initial_times, dims="time", coords={"time": initial_times}
+        )
+        metadata.update(
+            co2_mode="prognostic",
+            initialization_history_times=[str(t) for t in initial_times],
+            initialization_co2_ppm=co2_values(co2, history_dates).values.tolist(),
+            co2_history_order="previous, current",
+            co2_output="Predicted per member; stored in each monthly shard and restart",
+        )
     if hasattr(model, "inference_batch_size"):
         metadata["inference_batch_size"] = model.inference_batch_size
+    mask_dtype = str(getattr(model, "ocean_decode_mask_dtype", "torch.float32"))
+    if mask_dtype != "torch.float32":
+        metadata["ocean_decode_mask_dtype"] = mask_dtype
     if forecast.condition_on_co2:
         metadata["guidance_scale"] = forecast.guidance_scale
         metadata["guidance_condition"] = "CO2 only; retain calendar and state history"
@@ -93,18 +137,28 @@ def forecast_metadata(
             ),
             spinup_months=spinup_months,
             spinup_valid_times=[str(t) for t in times.values[:spinup_months]],
-            spinup_co2_ppm=all_forcing.values[:spinup_months].tolist(),
+            spinup_co2_ppm=(
+                []
+                if all_forcing is None
+                else all_forcing.values[:spinup_months].tolist()
+            ),
         )
     if encoded_noise_start is not None or stochastic_start is not None:
         history_dates = xr.DataArray(
-            forecast.times, dims="time", coords={"time": forecast.times}
+            initial_times, dims="time", coords={"time": initial_times}
         )
         metadata.update(
             initialization_kind="encoded_standard_normal_fields",
             encoded_noise_start=encoded_noise_start,
             initialization_coordinates="fixed_transition_normalized",
             initialization_history_order="current, previous",
-            initialization_history_times=[str(t) for t in forecast.times],
+            initialization_history_times=(
+                initial_record.get(
+                    "initialization_history_times", [str(t) for t in initial_times]
+                )
+                if initial_record is not None
+                else [str(t) for t in initial_times]
+            ),
             initialization_co2_ppm=co2_values(co2, history_dates).values.tolist(),
             field_noise_coordinates="post-transform, post-centering, post-scaling encoder inputs",
             field_noise_masks="train-fitted per-variable validity, intersected with fixed ocean support",

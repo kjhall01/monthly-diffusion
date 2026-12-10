@@ -24,6 +24,7 @@ from monthly_diffusion._geometry.builders import (
 from monthly_diffusion._geometry.connectivity import (
     build_barycentric_map,
     build_mesh_adjacency_map,
+    build_k_hop_mesh_map,
     build_radius_map,
 )
 from monthly_diffusion._geometry.geometry import xyz_to_latlon
@@ -83,18 +84,21 @@ def make_rotated_icosphere(
     matrix = rotation_matrix(rotation_degrees)
     xyz = (original.xyz.to(torch.float64) @ matrix.T).to(torch.float32)
     lat, lon = xyz_to_latlon(xyz)
-    return SphericalGraph(
-        name=original.name,
-        xyz=xyz,
-        lat=lat,
-        lon=lon,
-        metadata={
-            **original.metadata,
-            "rotation_degrees": list(rotation_degrees),
-            "rotation_convention": ROTATION_CONVENTION,
-            "rotation_matrix": matrix.tolist(),
-        },
-    ), faces
+    return (
+        SphericalGraph(
+            name=original.name,
+            xyz=xyz,
+            lat=lat,
+            lon=lon,
+            metadata={
+                **original.metadata,
+                "rotation_degrees": list(rotation_degrees),
+                "rotation_convention": ROTATION_CONVENTION,
+                "rotation_matrix": matrix.tolist(),
+            },
+        ),
+        faces,
+    )
 
 
 def build_mesh_hierarchy(
@@ -157,9 +161,9 @@ def build_mesh_hierarchy(
                 source,
                 mesh,
                 radius=grid_to_mesh_radius if i == 0 else down_radius,
-                radius_meters=grid_to_mesh_radius_meters
-                if i == 0
-                else down_radius_meters,
+                radius_meters=(
+                    grid_to_mesh_radius_meters if i == 0 else down_radius_meters
+                ),
                 radius_query_fraction_edge_length=radius_query_fraction_edge_length,
                 auto_radius_graph="target",
                 name=f"{source.name}_to_{mesh.name}",

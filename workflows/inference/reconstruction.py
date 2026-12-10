@@ -22,6 +22,9 @@ def reconstruction_metadata(run_directory, model, atmosphere, co2):
         variables=model.names,
         latent_coordinates="fixed_transition_normalized",
     )
+    mask_dtype = str(getattr(model, "ocean_decode_mask_dtype", "torch.float32"))
+    if mask_dtype != "torch.float32":
+        metadata["ocean_decode_mask_dtype"] = mask_dtype
     return json.loads(json.dumps(metadata, default=str))
 
 
@@ -60,7 +63,21 @@ def completed_year(path, times):
     return True
 
 
-def write_reconstruction_year(fields, latents, path, *, co2):
+def read_reconstruction_latents(path, times):
+    """Read the exact archived latents, retaining mesh coordinates and scaling."""
+    if not completed_year(path, times):
+        raise FileNotFoundError(f"Generate the prescribed reconstruction first: {path}")
+    with xr.open_zarr(path, consolidated=True) as saved:
+        return tuple(
+            saved[f"{component}_latent"]
+            .drop_vars(["co2", "encoder_co2", "decoder_co2"], errors="ignore")
+            .rename({f"{component}_channel": "channel"})
+            .load()
+            for component in ("atmosphere", "ocean")
+        )
+
+
+def write_reconstruction_year(fields, latents, path, *, co2, encoder_co2=None):
     """Save fixed transition-normalized latents and float32 physical fields."""
     path = Path(path)
     partial = path.with_suffix(".partial")
@@ -76,6 +93,10 @@ def write_reconstruction_year(fields, latents, path, *, co2):
         ],
         compat="no_conflicts",
     ).assign_coords(co2=co2)
+    if encoder_co2 is not None:
+        # Keep the original co2 coordinate as decoder forcing, while recording
+        # both inputs explicitly for an intervention that changes only decoding.
+        products = products.assign_coords(encoder_co2=encoder_co2, decoder_co2=co2)
     codec = Blosc(cname="zstd", clevel=3, shuffle=Blosc.BITSHUFFLE)
     encoding = {
         name: {

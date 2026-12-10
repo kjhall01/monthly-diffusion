@@ -148,11 +148,16 @@ def inverse_transform(y, spec):
 class Preprocessor:
     """Fixed training statistics in transformed coordinates.
 
-    ``gridpoint`` fits a time mean/std at each cell. ``annual_zonal`` and
-    ``global`` keep the historical single standard deviation per variable.
-    With ``mask_constant_cells``, gridpoint training excludes exact constants,
-    except fully ice-covered SIC cells. Decoding restores excluded constants
-    to their fitted physical values; genuinely missing cells remain missing.
+    ``gridpoint`` fits a time mean at each cell. ``gridpoint_scaling="local"``
+    uses each cell's std; ``"shared"`` pools residual variance over valid
+    training area-months for one std per variable. With ``annual_zonal``,
+    ``gridpoint_scaling="shared"`` uses the same area weights/masks but retains
+    longitudinal climate contrasts in that shared std. The historical default
+    for ``annual_zonal`` and ``global`` remains an unweighted scalar std.
+    With ``mask_constant_cells``, gridpoint or shared-zonal training excludes
+    exact constants, except fully ice-covered SIC cells and fields named in
+    ``keep_constant_variables``. Decoding restores excluded constants to their
+    fitted physical values; genuinely missing cells remain missing.
     """
 
     def __init__(
@@ -161,22 +166,71 @@ class Preprocessor:
         centering="annual_zonal",
         ocean_support="per_variable",
         *,
+        gridpoint_scaling="local",
         gridpoint_std_floor=0.05,
         mask_constant_cells=False,
+        keep_constant_variables=(),
+        co2_transform="standardized",
+        co2_reference_ppm=280.0,
     ):
         self.variables, self.centering, self.stats = variables, centering, {}
         if centering not in ("annual_zonal", "global", "gridpoint"):
             raise ValueError("centering must be annual_zonal, global or gridpoint")
+        if gridpoint_scaling not in ("local", "shared"):
+            raise ValueError("gridpoint_scaling must be local or shared")
+        if gridpoint_scaling == "shared" and centering not in (
+            "gridpoint",
+            "annual_zonal",
+        ):
+            raise ValueError(
+                "Shared residual scaling requires gridpoint or annual_zonal centering"
+            )
+        self.gridpoint_scaling = gridpoint_scaling
         if not np.isfinite(gridpoint_std_floor) or not 0 < gridpoint_std_floor <= 1:
             raise ValueError("gridpoint_std_floor must be a fraction in (0, 1]")
         self.gridpoint_std_floor = gridpoint_std_floor
-        if mask_constant_cells and centering != "gridpoint":
-            raise ValueError("mask_constant_cells requires gridpoint normalization")
+        if mask_constant_cells and not (
+            centering == "gridpoint"
+            or (centering == "annual_zonal" and gridpoint_scaling == "shared")
+        ):
+            raise ValueError(
+                "mask_constant_cells requires gridpoint or shared annual_zonal normalization"
+            )
         self.mask_constant_cells = mask_constant_cells
+        # These fields keep all observed cells as learning targets, including
+        # constants. Missing cells still fail the ordinary training-data mask.
+        self.keep_constant_variables = tuple(keep_constant_variables)
+        unknown = set(self.keep_constant_variables) - {v.name for v in variables}
+        if unknown:
+            raise ValueError(f"Unknown keep_constant_variables: {sorted(unknown)}")
         if ocean_support not in ("per_variable", "sst"):
             raise ValueError("ocean_support must be per_variable or sst")
         self.ocean_support = ocean_support
         self.ocean_support_mask = None
+        if co2_transform not in ("standardized", "log_ratio"):
+            raise ValueError("co2_transform must be standardized or log_ratio")
+        if not np.isfinite(co2_reference_ppm) or co2_reference_ppm <= 0:
+            raise ValueError("co2_reference_ppm must be positive and finite")
+        self.co2_transform = co2_transform
+        self.co2_reference_ppm = float(co2_reference_ppm)
+
+    def encode_co2(self, ppm):
+        """Physical ppm -> the AE's conditioning coordinate, saved with the model.
+
+        log_ratio is exactly ln(ppm / reference), without further standardization.
+        Checkpoints predating this option retain their standardized-ppm behavior.
+        Accepts numpy arrays/scalars, xarray DataArrays, and Torch tensors.
+        """
+        if getattr(self, "co2_transform", "standardized") == "standardized":
+            return (ppm - self.co2_mean) / self.co2_std
+        if isinstance(ppm, torch.Tensor):
+            if not torch.all(torch.isfinite(ppm) & (ppm > 0)):
+                raise ValueError("Log CO2 conditioning requires positive, finite ppm")
+            return torch.log(ppm / self.co2_reference_ppm)
+        values = np.asarray(ppm)
+        if not np.all(np.isfinite(values) & (values > 0)):
+            raise ValueError("Log CO2 conditioning requires positive, finite ppm")
+        return np.log(ppm / self.co2_reference_ppm)
 
     def for_component(self, component):
         """Take one component's fitted transforms from an older combined model."""
@@ -186,6 +240,11 @@ class Preprocessor:
         result.variables = [
             variable for variable in self.variables if variable.component == component
         ]
+        result.keep_constant_variables = tuple(
+            name
+            for name in getattr(self, "keep_constant_variables", ())
+            if name in {v.name for v in result.variables}
+        )
         result.stats = {
             variable.name: result.stats[variable.name] for variable in result.variables
         }
@@ -198,6 +257,8 @@ class Preprocessor:
             )
             if result.centering == "gridpoint":
                 result.gridpoint_std_floor = first["std_floor_fraction"]
+            if result.centering in ("gridpoint", "annual_zonal"):
+                result.gridpoint_scaling = first.get("scaling", "local")
             result.mask_constant_cells = "constant_mask" in first
         return result
 
@@ -269,7 +330,11 @@ class Preprocessor:
             ds = datasets[spec.component]
             raw = ds[spec.name].astype("float64").where(np.isfinite(ds[spec.name]))
             x = transform(raw, spec)
-            if self.centering == "gridpoint":
+            shared_zonal = (
+                self.centering == "annual_zonal"
+                and getattr(self, "gridpoint_scaling", "local") == "shared"
+            )
+            if self.centering == "gridpoint" or shared_zonal:
                 x = x.transpose("time", "lat", "lon")
                 count = x.count("time")
                 # Explicit sums avoid nanstd warnings at always-missing cells.
@@ -285,6 +350,13 @@ class Preprocessor:
                     fitted["minimum"] = raw.min("time", skipna=True)
                     fitted["maximum"] = raw.max("time", skipna=True)
                 fitted = fitted.compute()
+                center = fitted.center
+                if shared_zonal:
+                    # One annual mean per latitude, using every finite training
+                    # value. Local moments still identify constant/missing cells.
+                    center = (fitted.center * fitted["count"]).sum("lon") / fitted[
+                        "count"
+                    ].sum("lon").clip(min=1)
                 mask = fitted["count"] >= 2
                 if not bool(mask.any()):
                     raise ValueError(
@@ -300,11 +372,11 @@ class Preprocessor:
                     raise ValueError(f"Nonfinite training variance for {spec.name}")
                 floor = max(self.gridpoint_std_floor * typical_std, 1.0e-6)
                 self.stats[spec.name] = dict(
-                    center=fitted.center,
+                    center=center,
                     std=np.sqrt(fitted.variance).clip(min=floor),
                     mask=mask,
                     attrs=dict(ds[spec.name].attrs),
-                    normalization="gridpoint",
+                    normalization=self.centering,
                     std_floor=floor,
                     std_floor_fraction=self.gridpoint_std_floor,
                 )
@@ -314,6 +386,10 @@ class Preprocessor:
                     excluded = constant
                     if spec.name == "sic":
                         excluded = constant & (fitted.minimum != 1)
+                    if spec.name in getattr(self, "keep_constant_variables", ()):
+                        # Learn absence/presence rather than forcing predictions
+                        # to the training constant in earlier/future climates.
+                        excluded = xr.zeros_like(constant, dtype=bool)
                     active = mask & ~excluded
                     if not bool(active.any()):
                         raise ValueError(
@@ -324,6 +400,35 @@ class Preprocessor:
                         data_mask=mask,
                         constant_mask=excluded,
                         constant_value=fitted.minimum.where(excluded, 0.0),
+                    )
+                if getattr(self, "gridpoint_scaling", "local") == "shared":
+                    stats = self.stats[spec.name]
+                    # Weight observed area-months, after excluding constants.
+                    # Counts matter when some cells have fewer observations.
+                    residual_variance = fitted.variance
+                    if shared_zonal:
+                        # Total residual variance = temporal variance + variance
+                        # of the persistent longitude-dependent offsets. Center
+                        # the latter over active area-months when masks make their
+                        # pooled mean nonzero. This is a std, not an RMS scale.
+                        offset = (fitted.center - center).where(stats["mask"])
+                        offset_mean = offset.weighted(area * fitted["count"]).mean()
+                        residual_variance = (
+                            residual_variance + (offset - offset_mean) ** 2
+                        )
+                    shared_variance = float(
+                        residual_variance.where(stats["mask"])
+                        .weighted(area * fitted["count"])
+                        .mean()
+                    )
+                    if not np.isfinite(shared_variance) or shared_variance < 0:
+                        raise ValueError(f"Nonfinite training variance for {spec.name}")
+                    # The relative local floor does not apply to a shared scale.
+                    # Keep the tiny absolute guard for degenerate retained fields.
+                    stats.update(
+                        std=max(shared_variance**0.5, 1e-6),
+                        scaling="shared",
+                        std_floor=1e-6,
                     )
                 continue
             if self.centering == "annual_zonal":
@@ -360,7 +465,7 @@ class Preprocessor:
                 out[spec.name] = (
                     (transform(ds[spec.name], spec) - s["center"]) / s["std"]
                 ).astype("float32")
-                if s.get("normalization") == "gridpoint":
+                if s.get("normalization") in ("gridpoint", "annual_zonal"):
                     # Also mask validation/future cells with insufficient TRAINING
                     # support. Store this per variable for mixed-component exports.
                     out[spec.name] = out[spec.name].where(s["mask"])
@@ -450,38 +555,103 @@ class Preprocessor:
 
 
 class LatentNormalizer:
-    """One fixed population mean/std per channel, fitted after AE selection."""
+    """Fixed training mean/std, optionally removing spatial or monthly means.
+
+    With center_per_node=True, mean has shape [node, channel]; the residual
+    scale still pools time and nodes. These are fixed dataset statistics, never
+    per-sample normalization. Supplying months to fit removes a separate
+    [node, channel] climatology for each calendar month. Its scale still pools
+    all training times/nodes per channel; normalization and inversion then
+    require calendar months (1–12), broadcast over leading sample dimensions.
+    """
+
+    @classmethod
+    def identity(cls):
+        """Preserve coordinates that the AE already normalizes at its bottleneck."""
+        normalizer = cls()
+        normalizer.mean = torch.tensor(0.0)
+        normalizer.std = torch.tensor(1.0)
+        return normalizer
 
     @property
     def fitted(self):
         return hasattr(self, "mean") and hasattr(self, "std")
 
-    def fit(self, values):
+    def fit(self, values, *, per_channel=True, center_per_node=False, months=None):
         if hasattr(self, "mean"):
             raise RuntimeError("Latent statistics are immutable once fitted")
+        if (center_per_node or months is not None) and (
+            values.ndim != 3 or len(values) < 2
+        ):
+            raise ValueError(
+                "Node centering needs [time, node, channel] training latents"
+            )
         if not torch.isfinite(values).all():
             raise FloatingPointError(
                 "Cannot fit latent statistics on nonfinite encoder outputs"
             )
-        # Fit once in CPU float64; MPS does not support float64 tensors.
-        statistics = values.detach().to(device="cpu", dtype=torch.float64)
-        self.mean = statistics.mean((0, 1)).float()
-        self.std = statistics.std((0, 1), correction=0).float().clamp_min(1.0e-4)
+        # Copy before casting: a combined MPS -> CPU float64 transfer can corrupt
+        # values. Fit once in CPU float64; MPS does not support float64 tensors.
+        statistics = values.detach().cpu().double()
+        # Scalar scaling also pools channels. Validation and rollouts always
+        # use these same training-fitted values; there is no online refitting.
+        dimensions = (0, 1) if per_channel else tuple(range(statistics.ndim))
+        if months is not None:
+            if center_per_node:
+                raise ValueError("Choose fixed spatial or monthly centering, not both")
+            index = self._month_indices(months, statistics)
+            if any((index == month).sum() < 2 for month in range(12)):
+                raise ValueError(
+                    "Monthly climatology needs at least two training samples per month"
+                )
+            mean = torch.stack([statistics[index == m].mean(0) for m in range(12)])
+            residuals = statistics - mean[index]
+            self.monthly = True
+        else:
+            mean = statistics.mean(0 if center_per_node else dimensions)
+            residuals = statistics - mean if center_per_node else statistics
+        self.mean = mean.float()
+        self.std = residuals.std(dimensions, correction=0).float().clamp_min(1.0e-4)
         return self
 
-    def normalize(self, values):
-        if not self.fitted:
-            raise RuntimeError(
-                "Fit the latent normalizer on selected training latents first"
+    @staticmethod
+    def _month_indices(months, values):
+        if months is None:
+            raise ValueError(
+                "Monthly latent normalization requires calendar months (1–12)"
             )
-        return (values - self.mean.to(values)) / self.std.to(values)
+        months = torch.as_tensor(months, device=values.device)
+        if (
+            not torch.isfinite(months).all()
+            or ((months < 1) | (months > 12) | (months != months.long())).any()
+        ):
+            raise ValueError("Calendar months must be integers from 1 to 12")
+        try:
+            return torch.broadcast_to(months.long() - 1, values.shape[:-2])
+        except RuntimeError as error:
+            raise ValueError(
+                "Calendar months must match the latent sample dimensions"
+            ) from error
 
-    def denormalize(self, values):
+    def _center(self, values, months):
         if not self.fitted:
             raise RuntimeError(
                 "Fit the latent normalizer on selected training latents first"
             )
-        return values * self.std.to(values) + self.mean.to(values)
+        if getattr(self, "monthly", False):
+            if values.shape[-2:] != self.mean.shape[-2:]:
+                raise ValueError(
+                    "Monthly latent climatology has a different node/channel shape"
+                )
+            return self.mean.to(values)[self._month_indices(months, values)]
+        return self.mean.to(values)
+
+    def normalize(self, values, months=None):
+        return (values - self._center(values, months)) / self.std.to(values)
+
+    def denormalize(self, values, months=None):
+        center = self._center(values, months)
+        return values * self.std.to(values) + center
 
 
 def validate_fields(ds, names, grid=None, *, cadence="monthly"):

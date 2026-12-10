@@ -7,9 +7,55 @@ constant-CO2 spin-up helper never changes the prescribed source values.
 
 from pathlib import Path
 import hashlib
+import json
 import numpy as np
 import xarray as xr
 from monthly_diffusion.preprocessing import mdv1_variables
+
+
+def resolve_state_path(path):
+    """Use the verified NetCDF sibling of an old Zarr path when available.
+
+    Saved runs keep their original source identity. Conversion publishes the
+    .nc file and its verification report only after checking every array.
+    Explicit NetCDF paths work without a conversion report.
+    """
+    path = Path(path).expanduser()
+    if path.suffix == ".zarr":
+        netcdf = path.with_suffix(".nc")
+        report_path = path.with_suffix(".conversion.json")
+        if netcdf.is_file() and report_path.is_file():
+            report = json.loads(report_path.read_text())
+            if netcdf.stat().st_size != report["output_bytes"]:
+                raise ValueError(f"Converted NetCDF size changed: {netcdf}")
+            metadata = path / ".zmetadata"
+            if (
+                metadata.exists()
+                and metadata.stat().st_mtime_ns > netcdf.stat().st_mtime_ns
+            ):
+                raise ValueError(
+                    f"Zarr metadata changed after conversion; regenerate {netcdf}"
+                )
+            return netcdf
+    return path
+
+
+def open_netcdf_dataset(path, *, chunks=None):
+    """Keep each variable's HDF5 cache small when reading many climate fields."""
+    import netCDF4
+
+    # One 12-month, 1-degree float32 field fits in 4 MiB. The default is
+    # 64 MiB per variable, which adds up across an ensemble of NetCDF files.
+    netCDF4.set_chunk_cache(size=4 * 1024**2, nelems=1009, preemption=1.0)
+    dataset = xr.open_dataset(path, engine="netcdf4", chunks=chunks, cache=False)
+    report_path = Path(path).with_suffix(".conversion.json")
+    if report_path.is_file():
+        report = json.loads(report_path.read_text())
+        # NetCDF collapses one-element attribute lists to scalars. Restore the
+        # original provenance containers recorded by the lossless exporter.
+        for name in report.get("list_attributes", []):
+            dataset.attrs[name] = np.atleast_1d(dataset.attrs[name]).tolist()
+    return dataset
 
 
 def open_state_dataset(path, *, expected_attrs=None):
@@ -17,14 +63,17 @@ def open_state_dataset(path, *, expected_attrs=None):
 
     Callers select their variables, member and training/validation periods.
     """
-    path = Path(path).expanduser()
+    # Keep the caller's logical path stable across the move to an external disk.
+    source_path = Path(path).expanduser().absolute()
+    path = resolve_state_path(path)
     raw = (
         xr.open_zarr(path, consolidated=True)
         if path.suffix == ".zarr" or path.is_dir()
-        else xr.open_dataset(path)
+        else open_netcdf_dataset(path, chunks={})
     )
     for name, expected in (expected_attrs or {}).items():
         if raw.attrs.get(name) != expected:
+            raw.close()
             raise ValueError(
                 f"Source {name} does not match the requested release: {raw.attrs.get(name)!r}"
             )
@@ -42,7 +91,11 @@ def open_state_dataset(path, *, expected_attrs=None):
             long_name="Sea-ice equivalent thickness",
             derivation="sic * sit; zero on wet ice-free cells; missing on land",
         )
-    fields.attrs.update(dict(raw.attrs), source_path=str(path.resolve()))
+    fields.attrs.update(dict(raw.attrs), source_path=str(source_path))
+    # xarray rename/assign drop the source's close callback. Retain it so a
+    # context manager also closes the NetCDF handle behind derived fields.
+    if fields is not raw:
+        fields.set_close(raw.close)
     return fields
 
 
@@ -84,11 +137,11 @@ def open_co2(path, *, expected_sha256=None):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != expected_sha256:
             raise ValueError("CO2 file checksum does not match the requested product")
-    ds = xr.open_dataset(path)
-    if "co2" not in ds or ds.co2.dims != ("time",):
-        raise ValueError("Expected an already-prepared monthly co2(time) product")
-    result = ds.co2.load()
-    result.attrs.update(dict(ds.attrs), source_path=str(path.resolve()))
+    with xr.open_dataset(path) as ds:
+        if "co2" not in ds or ds.co2.dims != ("time",):
+            raise ValueError("Expected an already-prepared monthly co2(time) product")
+        result = ds.co2.load()
+        result.attrs.update(dict(ds.attrs), source_path=str(path.absolute()))
     return result
 
 

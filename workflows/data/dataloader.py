@@ -28,7 +28,7 @@ class PhysicalStates(Dataset):
         self.preprocessor = preprocessor
         self.month = month_features(atmosphere.time)
         self.co2 = torch.tensor(
-            ((co2 - preprocessor.co2_mean) / preprocessor.co2_std).values,
+            preprocessor.encode_co2(co2_values(co2, atmosphere.time)).values,
             dtype=torch.float32,
         )[:, None]
 
@@ -63,7 +63,7 @@ class ComponentStates(Dataset):
         self.month = month_features(fields.time)
         forcing = co2_values(co2, fields.time)
         self.co2 = torch.tensor(
-            ((forcing - preprocessor.co2_mean) / preprocessor.co2_std).values,
+            preprocessor.encode_co2(forcing).values,
             dtype=torch.float32,
         )[:, None]
 

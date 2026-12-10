@@ -1,0 +1,513 @@
+{
+  "ae_run": "ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01",
+  "transition": "transition_factorized_2blocks",
+  "selected": {
+    "atmosphere": {
+      "epoch": 308,
+      "score": 0.07679352071136236,
+      "parameters": {
+        "width": 32,
+        "latent_channels": 4,
+        "mesh_levels": [
+          4,
+          3,
+          2
+        ],
+        "rotation": [
+          17,
+          23,
+          11
+        ],
+        "refiners": [
+          6,
+          6,
+          4
+        ],
+        "co2_film_levels": [],
+        "condition_on_co2": true,
+        "mask_aware": false,
+        "refiner_mlp_ratio": 0,
+        "residual_film_only": true,
+        "mask_policy": "support",
+        "film_month_width": 64,
+        "film_month_depth": 7,
+        "film_co2_width": 64,
+        "film_co2_depth": 2,
+        "variational": true,
+        "transfer_bypass": true
+      },
+      "training_settings": {
+        "batch_size": 4,
+        "epochs": 1000,
+        "patience": 5,
+        "min_delta": 0.0001,
+        "seed": 20260716,
+        "learning_rate": 0.001,
+        "weight_decay": 0.0001,
+        "optimizer_eps": 1e-06,
+        "ema_decay": 0.995,
+        "validation_seed": 271828,
+        "co2_jitter_ppm": 0.0,
+        "co2_jitter_target": "both",
+        "reconstruction_loss": "sampled_normalized_variable_area_mse_plus_mean_kl",
+        "objective_digest": "54f06a9cc5eae47b9596a8e982dab12ce98533cc4223596bc29d1ff84cf5bdab"
+      },
+      "variables": [
+        {
+          "name": "sfcWind",
+          "component": "atmosphere",
+          "units": "m s^-1",
+          "transform": "softplus_inverse",
+          "scale": 5.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "t2m",
+          "component": "atmosphere",
+          "units": "K",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "tcwv",
+          "component": "atmosphere",
+          "units": "kg m^-2",
+          "transform": "softplus_inverse",
+          "scale": 10.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "mtpr",
+          "component": "atmosphere",
+          "units": "kg m^-2 s^-1",
+          "transform": "softplus_inverse",
+          "scale": 1e-05,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "mslp",
+          "component": "atmosphere",
+          "units": "Pa",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "olr",
+          "component": "atmosphere",
+          "units": "W m^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "z500",
+          "component": "atmosphere",
+          "units": "m^2 s^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "tau300_700",
+          "component": "atmosphere",
+          "units": "m^2 s^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "t850",
+          "component": "atmosphere",
+          "units": "K",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "t500",
+          "component": "atmosphere",
+          "units": "K",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "u200",
+          "component": "atmosphere",
+          "units": "m s^-1",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "v200",
+          "component": "atmosphere",
+          "units": "m s^-1",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "u50",
+          "component": "atmosphere",
+          "units": "m s^-1",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "ssrd",
+          "component": "atmosphere",
+          "units": "W m^-2",
+          "transform": "softplus_inverse",
+          "scale": 100.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "tau_x",
+          "component": "atmosphere",
+          "units": "N m^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "tau_y",
+          "component": "atmosphere",
+          "units": "N m^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        }
+      ],
+      "preprocessing": {
+        "centering": "annual_zonal",
+        "gridpoint_scaling": "local",
+        "mask_constant_cells": false,
+        "ocean_support": "per_variable",
+        "co2_transform": "log_ratio",
+        "co2_reference_ppm": 280.0,
+        "co2_mean": 348.040157969405,
+        "co2_std": 17.831327946772483
+      },
+      "scales": {
+        "sfcWind": 0.5594169929989441,
+        "t2m": 9.146891061741881,
+        "tcwv": 0.9733689263641264,
+        "mtpr": 3.401606575555393,
+        "mslp": 625.540353096363,
+        "olr": 22.482208235303226,
+        "z500": 1068.9224915406999,
+        "tau300_700": 1047.6623420592348,
+        "t850": 5.84722213678234,
+        "t500": 4.614444137936935,
+        "u200": 9.906684467111946,
+        "v200": 5.155492503625788,
+        "u50": 8.303004272539093,
+        "ssrd": 3.294017254322304,
+        "tau_x": 0.071143559001178,
+        "tau_y": 0.053634495286698496
+      }
+    },
+    "ocean": {
+      "epoch": 276,
+      "score": 0.08075428785135348,
+      "parameters": {
+        "width": 32,
+        "latent_channels": 4,
+        "mesh_levels": [
+          4,
+          3,
+          2
+        ],
+        "rotation": [
+          17,
+          23,
+          11
+        ],
+        "refiners": [
+          6,
+          6,
+          4
+        ],
+        "co2_film_levels": [],
+        "condition_on_co2": true,
+        "mask_aware": true,
+        "refiner_mlp_ratio": 0,
+        "residual_film_only": true,
+        "mask_policy": "support",
+        "film_month_width": 64,
+        "film_month_depth": 7,
+        "film_co2_width": 64,
+        "film_co2_depth": 2,
+        "variational": true,
+        "transfer_bypass": true
+      },
+      "training_settings": {
+        "batch_size": 4,
+        "epochs": 1000,
+        "patience": 5,
+        "min_delta": 0.0001,
+        "seed": 20260716,
+        "learning_rate": 0.001,
+        "weight_decay": 0.0001,
+        "optimizer_eps": 1e-06,
+        "ema_decay": 0.995,
+        "validation_seed": 271828,
+        "co2_jitter_ppm": 0.0,
+        "co2_jitter_target": "both",
+        "reconstruction_loss": "sampled_normalized_variable_area_mse_plus_mean_kl",
+        "objective_digest": "302282bb7cbbb3fa39c965ae7d4147dced7e9b3cc0767c4e07b7abaf0c3592db"
+      },
+      "variables": [
+        {
+          "name": "sst",
+          "component": "ocean",
+          "units": "degrees C",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "ssh",
+          "component": "ocean",
+          "units": "m",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "sss",
+          "component": "ocean",
+          "units": "psu",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "mld",
+          "component": "ocean",
+          "units": "m",
+          "transform": "softplus_inverse",
+          "scale": 5.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "sic",
+          "component": "ocean",
+          "units": "dimensionless",
+          "transform": "logit",
+          "scale": 1.0,
+          "eps": 0.0001,
+          "weight": 1.0
+        },
+        {
+          "name": "d20",
+          "component": "ocean",
+          "units": "m",
+          "transform": "softplus_inverse",
+          "scale": 50.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "ohc300",
+          "component": "ocean",
+          "units": "J m^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        },
+        {
+          "name": "ohc700_minus_ohc300",
+          "component": "ocean",
+          "units": "J m^-2",
+          "transform": "identity",
+          "scale": 1.0,
+          "eps": 1e-06,
+          "weight": 1.0
+        }
+      ],
+      "preprocessing": {
+        "centering": "annual_zonal",
+        "gridpoint_scaling": "local",
+        "mask_constant_cells": false,
+        "ocean_support": "per_variable",
+        "co2_transform": "log_ratio",
+        "co2_reference_ppm": 280.0,
+        "co2_mean": 348.040157969405,
+        "co2_std": 17.831327946772483
+      },
+      "scales": {
+        "sst": 2.6660022550261093,
+        "ssh": 0.2542428978057575,
+        "sss": 2.521713923547384,
+        "mld": 11.355714830570312,
+        "sic": 2.5219672845092767,
+        "d20": 1.3173541734989032,
+        "ohc300": 4288627822.870451,
+        "ohc700_minus_ohc300": 4830807350.962025
+      }
+    },
+    "transition_factorized_2blocks/diffusion": {
+      "epoch": 70,
+      "score": 0.6198199987411499,
+      "parameters": {
+        "atmosphere_latent_channels": 4,
+        "ocean_latent_channels": 4,
+        "n_latent_tokens": 162,
+        "width": 152,
+        "depth": 2,
+        "n_heads": 8,
+        "ffn_ratio": 1.55,
+        "time_embedding_channels": 64,
+        "atmosphere_tau": 0.5223837373244207,
+        "ocean_tau": 3.0288995863500796,
+        "coupling": "jacobi",
+        "cross_gradients": false,
+        "denoiser": "factorized_frozen_dit",
+        "calendar_width": 304,
+        "condition_on_co2": true,
+        "co2_dropout": 0.0,
+        "co2_mean": 348.040157969405,
+        "co2_std": 17.83132794677248,
+        "co2_transform": "log_ratio",
+        "co2_reference_ppm": 280.0
+      },
+      "training_settings": {
+        "batch_size": 4,
+        "epochs": 1000,
+        "patience": 5,
+        "min_delta": 0.0001,
+        "seed": 20260716,
+        "learning_rate": 0.001,
+        "weight_decay": 0.0001,
+        "optimizer_eps": 1e-06,
+        "ema_decay": 0.995,
+        "validation_seeds": [
+          271828,
+          314159
+        ],
+        "rollout_steps": 3,
+        "loss_weight": 0.01,
+        "co2_jitter_ppm": 0.0,
+        "objective_digest": "e52007731704ddd786312d2cfe5df73813fbde5ccb99a207f0cd6784848698f2"
+      }
+    }
+  },
+  "files": {
+    "atmosphere/setup.pt": {
+      "sha256": "ec31fd5386ea51d7fe939bdf6ca4db6bd110def7168fa261f6a61c2dd481a78f",
+      "bytes": 169767219
+    },
+    "atmosphere/model.pt": {
+      "sha256": "9c49d05f62d6577076db3617c66837255b600c97499ec45ff9046e826dea02c8",
+      "bytes": 6189156
+    },
+    "atmosphere/latents.pt": {
+      "sha256": "682164261e4b3b384b0a4395918fd87a267fc0a4093296aca86be2abb1c44991",
+      "bytes": 1538107
+    },
+    "atmosphere/initial_weights.pt": {
+      "sha256": "98acddd32ce38b3dacdbec79d555c831db8f4ae76003acdbbb355491e8e989ec",
+      "bytes": 6193642
+    },
+    "atmosphere/objective.json": {
+      "sha256": "54f06a9cc5eae47b9596a8e982dab12ce98533cc4223596bc29d1ff84cf5bdab",
+      "bytes": 1646
+    },
+    "ocean/setup.pt": {
+      "sha256": "0aec9a178fccde252856dccfbb7e176fa126e42ff520cbb5a690784a7afe6a06",
+      "bytes": 81220211
+    },
+    "ocean/model.pt": {
+      "sha256": "98b6576ff17a8b4bcfb3bd72bbe286edb10b3d020b48e310e31ddfda5cb28448",
+      "bytes": 6187044
+    },
+    "ocean/latents.pt": {
+      "sha256": "21c2d77dc2a9234e4966f562387d28e246a34140cceb1272943a5d8fd7112216",
+      "bytes": 1538107
+    },
+    "ocean/initial_weights.pt": {
+      "sha256": "6a67ff4da62ccbeb257be8270ece5d0eec8acc80ff93f0be44bc9a63e1698337",
+      "bytes": 6191530
+    },
+    "ocean/objective.json": {
+      "sha256": "302282bb7cbbb3fa39c965ae7d4147dced7e9b3cc0767c4e07b7abaf0c3592db",
+      "bytes": 1444
+    },
+    "transition_factorized_2blocks/diffusion/setup.pt": {
+      "sha256": "eef6ce3393c2e2da215e62aa1044e4e9f68e3c15b910e1bd1aee1890f9869ca7",
+      "bytes": 7667
+    },
+    "transition_factorized_2blocks/diffusion/model.pt": {
+      "sha256": "6b674515c78eb65db0b41af348b61a7943e9efbe8124dc8bd4bfd6fddf08ec6c",
+      "bytes": 8318577
+    },
+    "transition_factorized_2blocks/diffusion/initial_weights.pt": {
+      "sha256": "8a434a2913174bc727bdcffdb5a6289c47fc287e774abc8bb3cce639cab060ad",
+      "bytes": 8319605
+    },
+    "transition_factorized_2blocks/diffusion/objective.json": {
+      "sha256": "e52007731704ddd786312d2cfe5df73813fbde5ccb99a207f0cd6784848698f2",
+      "bytes": 2320
+    }
+  },
+  "note": "Weights and data are external artifacts, never committed. These hashes identify the winning local run.",
+  "noise_calibration": {
+    "calibration_only": "Month/trend removal estimates tau; cached diffusion targets are unchanged",
+    "components": {
+      "atmosphere": {
+        "latent_cache_digest": "682164261e4b3b384b0a4395918fd87a267fc0a4093296aca86be2abb1c44991",
+        "model_digest": "9c49d05f62d6577076db3617c66837255b600c97499ec45ff9046e826dea02c8",
+        "rho1": 0.14744477888755753,
+        "setup_digest": "ec31fd5386ea51d7fe939bdf6ca4db6bd110def7168fa261f6a61c2dd481a78f",
+        "tau_interval_95": [
+          0.487761823070585,
+          0.5609069700694799
+        ],
+        "tau_months": 0.5223837373244207
+      },
+      "ocean": {
+        "latent_cache_digest": "21c2d77dc2a9234e4966f562387d28e246a34140cceb1272943a5d8fd7112216",
+        "model_digest": "98b6576ff17a8b4bcfb3bd72bbe286edb10b3d020b48e310e31ddfda5cb28448",
+        "rho1": 0.7188138141820679,
+        "setup_digest": "0aec9a178fccde252856dccfbb7e176fa126e42ff520cbb5a690784a7afe6a06",
+        "tau_interval_95": [
+          2.8402206577085143,
+          3.249749384304027
+        ],
+        "tau_months": 3.0288995863500796
+      }
+    },
+    "method": "Pooled node/channel lag-one correlation in saved diffusion units; tau=-1/log(rho1), months",
+    "training_period": [
+      "1966-01",
+      "2006-12"
+    ],
+    "treatment": "monthly_and_trend_removed"
+  }
+}

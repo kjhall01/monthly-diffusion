@@ -6,12 +6,16 @@ finite support explicitly before exploiting this equivalence. No inference,
 lagged maps, EOFs, standardization, or ensemble averaging is performed here.
 """
 import logging
+import json
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import xarray as xr
 
 from workflows.analysis.enso_dynamics import BOXES, box_ec
 from workflows.analysis.indices import regional_mean
+from workflows.analysis.trajectory import complete_period
+from workflows.data.dataloader import normalized_unit_name
 
 
 def regional_trajectory_anomalies(raw):
@@ -97,6 +101,39 @@ def extract_boxes(archive, support_archive, years, support_years=(1966, 2006)):
                      support_years=str(support_years), fixed_finite_support_verified=1)
     support.attrs.update(training_years=str(support_years), scope="tropical ROI only, not a global mask")
     return raw, support
+
+
+def extract_reconstruction_boxes(path, support, years):
+    """Read tropical SST from annual AE shards using the supplied fixed support."""
+    path = Path(path)
+    record = json.loads((path / "reconstruction.json").read_text())
+    if record["kind"] != "autoencoder_reconstruction":
+        raise ValueError("Expected an autoencoder reconstruction archive")
+    times = np.asarray(record["times"], dtype="datetime64[ns]")
+    dates = complete_period(xr.DataArray(times, dims="time", coords=dict(time=times)), years)
+    pieces = []
+    for year in range(years[0], years[1] + 1):
+        with xr.open_zarr(path / f"year-{year:04d}.zarr", chunks=None, consolidated=True) as source:
+            if not np.array_equal(source.time, dates.sel(time=str(year))):
+                raise ValueError(f"Reconstruction dates differ from the record in {year}")
+            if normalized_unit_name(source.sst.attrs.get("units", "")) != normalized_unit_name("degC"):
+                raise ValueError("ENSO analysis requires SST in Celsius")
+            # Select before loading; no other physical variables or latents are read.
+            field = source.sst.sel(lat=support.lat, lon=support.lon).load()
+            if bool((support & ~np.isfinite(field)).any()):
+                raise ValueError(f"Nonfinite reconstructed SST within fixed support in {year}")
+            field = field.where(support)
+            pieces.append(xr.Dataset({
+                name: regional_mean(field, lat_bounds=a, lon_bounds=b)
+                for name, (a, b) in BOXES.items()
+            }))
+        if (year - years[0]) % 20 == 0:
+            logging.info("AE SST boxes through %s", year)
+    raw = xr.concat(pieces, "time").expand_dims(member=[0])
+    for name in raw:
+        raw[name].attrs["units"] = "degC"
+    raw.attrs.update(description="cosine-latitude weighted reconstructed SST box means on fixed reference support")
+    return raw
 
 
 def event_summary(events, indices):
