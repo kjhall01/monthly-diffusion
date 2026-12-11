@@ -23,15 +23,13 @@ from monthly_diffusion.checkpoints import (
     diffusion_parameters,
     check_diffusion_mesh,
     checkpoint_weights,
-    training_defaults,
 )
 from monthly_diffusion.mesh import (
     make_equiangular_grid_from_xarray,
     build_mesh_hierarchy,
 )
-from monthly_diffusion.autoencoder import Autoencoder, MeanPool
+from monthly_diffusion.autoencoder import Autoencoder
 from monthly_diffusion.diffusion import CoupledLatentDiffusion
-from monthly_diffusion.co2_guidance import CO2GuidanceRegressor, guidance_parameters
 from monthly_diffusion.model import ClimateModel
 
 
@@ -90,7 +88,7 @@ def build_autoencoder(
         mask_policy=parameters.get("mask_policy", "legacy"),
         legacy_boolean_masks=parameters.get("legacy_boolean_masks", False),
         transfer_bypass=parameters.get("transfer_bypass", False),
-        condition_transfers=parameters.get("condition_transfers"),
+        condition_transfers=parameters.get("condition_transfers", True),
         spatial_latent_normalization=parameters.get(
             "spatial_latent_normalization", False
         ),
@@ -141,38 +139,11 @@ def load_autoencoder(
     )
     load_autoencoder_weights(model, saved["model"])
     model.eval().requires_grad_(False)
-    if (directory / "latents.pt").exists():
-        model.latent_normalizer = load_latents(run_directory, component)["normalizer"]
-    elif "latent_normalizer" in saved:
-        # Streaming weather runs save only channel moments, never a latent archive.
-        model.latent_normalizer = saved["latent_normalizer"]
+    if (directory / "normalizer.pt").exists() or (directory / "latents.pt").exists():
+        model.latent_normalizer = load_normalizer(run_directory, component)[
+            "normalizer"
+        ]
     return (model, dict(setup, **saved)) if return_metadata else model
-
-
-def load_latent_statics(run_directory, component="atmosphere"):
-    """Fitted geography pooled onto the AE latent mesh, without loading AE weights.
-
-    Reproduce the AE's grid-to-finest-to-coarsest mean pools exactly. The returned
-    [node, 2] tensor is normalized topography and land mask, ready for conditioning.
-    Physical training fields are not read and no preprocessing is refitted.
-    """
-    if component not in ("atmosphere", "ocean"):
-        raise ValueError("Choose atmosphere or ocean")
-    setup = load_checkpoint(Path(run_directory) / component / "setup.pt")
-    statics, parameters = setup["statics"], setup["parameters"]
-    grid = make_equiangular_grid_from_xarray(statics.lat, statics.lon, name="grid")
-    geometry = build_mesh_hierarchy(
-        nlat=len(statics.lat),
-        nlon=len(statics.lon),
-        mesh_levels=parameters["mesh_levels"],
-        rotation_degrees=parameters["rotation"],
-        grid=grid,
-    )
-    fields = setup["preprocessor"].static_tensor(statics).cpu()
-    fields = fields.permute(1, 2, 0).flatten(0, 1)[None]
-    for mapping in geometry.down_maps:
-        fields = MeanPool(mapping)(fields)
-    return fields[0].detach()
 
 
 def load_diffusion(run_directory, *, device=None, return_metadata=False):
@@ -195,7 +166,12 @@ def load_diffusion(run_directory, *, device=None, return_metadata=False):
     )
     for component, digests in setup["ae_digests"].items():
         for filename, digest in digests.items():
-            if file_digest(Path(run_directory) / component / filename) != digest:
+            actual = (
+                load_normalizer(run_directory, component)["latent_cache_digest"]
+                if filename == "latents.pt"
+                else file_digest(Path(run_directory) / component / filename)
+            )
+            if actual != digest:
                 raise ValueError(
                     f"Diffusion was trained with different {component} {filename}"
                 )
@@ -209,42 +185,6 @@ def load_diffusion(run_directory, *, device=None, return_metadata=False):
     model.load_state_dict(saved["model"])
     model.eval().requires_grad_(False)
     return (model, dict(setup, **saved)) if return_metadata else model
-
-
-def load_co2_guidance(path, *, device=None, source_run=None):
-    """Load a guidance model; optionally verify the AE/DiT files it was fitted for."""
-    path = Path(path)
-    if path.is_dir():
-        path = (
-            (path / "model.pt")
-            if (path / "model.pt").exists()
-            else path / "co2_guidance/model.pt"
-        )
-    saved = load_checkpoint(path)
-    if saved.get("kind") != "co2_guidance":
-        raise ValueError("Expected a CO2 guidance regressor checkpoint")
-    if saved.get("format_version") == 2:
-        setup_path = path.parent / "setup.pt"
-        if file_digest(setup_path) != saved["setup_digest"]:
-            raise ValueError("Guidance setup changed since model selection")
-        setup = load_checkpoint(setup_path)
-        if setup["parameters"] != saved["parameters"]:
-            raise ValueError("Guidance parameters differ from the saved setup")
-        source_identity = setup["source_identity"]
-    elif saved.get("format_version") == 3:
-        source_identity = saved.get("source_identity")
-    else:
-        raise ValueError("Unsupported guidance checkpoint format")
-    if source_run is not None:
-        if source_identity is None:
-            raise ValueError("This guidance file has no source identity to verify")
-        for name, digest in source_identity.items():
-            if file_digest(Path(source_run) / name) != digest:
-                raise ValueError(f"Guidance source differs: {name}")
-    model = CO2GuidanceRegressor(**saved["parameters"]).to(default_device(device))
-    model.load_state_dict(saved["model"])
-    model.source_identity = source_identity
-    return model.eval().requires_grad_(False)
 
 
 def load_models(
@@ -265,23 +205,6 @@ def load_models(
     directory, device = Path(run_directory), default_device(device)
     if ocean_decode_mask_dtype not in (torch.float32, torch.bool):
         raise ValueError("Ocean decode masks must be float32 or bool")
-    if not (directory / "run.json").exists():
-        if ocean_decode_mask_dtype != torch.float32:
-            raise ValueError(
-                "Explicit decode-mask dtype requires a standard run directory"
-            )
-        model = load_model(directory / "model.pt", device=device)
-        if "autoencoder" not in model.stages or (
-            diffusion and "diffusion" not in model.stages
-        ):
-            raise ValueError("The requested legacy model stages are incomplete")
-        if hasattr(
-            model, "inference_batch_size"
-        ) or batch_size != model.training_settings.get("atmosphere", {}).get(
-            "batch_size", 4
-        ):
-            model.inference_batch_size = batch_size
-        return model
     read_run(directory)
     atmosphere, atmosphere_saved = load_autoencoder(
         directory, "atmosphere", device=device, return_metadata=True
@@ -289,8 +212,8 @@ def load_models(
     ocean, ocean_saved = load_autoencoder(
         directory, "ocean", device=device, return_metadata=True
     )
-    atmosphere_cache = load_latents(directory, "atmosphere")
-    ocean_cache = load_latents(directory, "ocean")
+    atmosphere_cache = load_normalizer(directory, "atmosphere")
+    ocean_cache = load_normalizer(directory, "ocean")
     atmosphere_preprocessor = atmosphere_saved["preprocessor"]
     ocean_preprocessor = ocean_saved["preprocessor"]
     # A stored source may have moved or been converted from Zarr to NetCDF.
@@ -367,10 +290,6 @@ def load_models(
         "atmosphere": atmosphere_saved["parameters"],
         "ocean": ocean_saved["parameters"],
     }
-    model.initialization_moments = {
-        **atmosphere_saved["initialization_moments"],
-        **ocean_saved["initialization_moments"],
-    }
     model.stages = {
         "autoencoder": {
             c: {"epoch": info["epoch"], "score": info["score"]}
@@ -436,23 +355,8 @@ def save_model(model, path):
             ),
             path,
         )
-    elif isinstance(model, ClimateModel):
-        model.save(path)
-    elif isinstance(model, CO2GuidanceRegressor):
-        atomic_save(
-            dict(
-                format_version=3,
-                kind="co2_guidance",
-                parameters=guidance_parameters(model),
-                model=model.state_dict(),
-                source_identity=getattr(model, "source_identity", None),
-            ),
-            path,
-        )
     else:
-        raise TypeError(
-            "Expected an Autoencoder, CoupledLatentDiffusion, ClimateModel or CO2GuidanceRegressor"
-        )
+        raise TypeError("Expected an Autoencoder or CoupledLatentDiffusion")
     return Path(path)
 
 
@@ -460,8 +364,6 @@ def load_model(path, *, device=None):
     """Load a portable AE/diffusion file or a combined climate-model checkpoint."""
     path, device = Path(path), default_device(device)
     saved = load_checkpoint(path)
-    if saved.get("kind") == "co2_guidance":
-        return load_co2_guidance(path, device=device)
     if saved.get("format_version") == 3:
         if saved["kind"] == "autoencoder":
             parameters = saved["parameters"]
@@ -489,123 +391,81 @@ def load_model(path, *, device=None):
         if "atmosphere_latent_channels" in saved["parameters"]:
             return load_diffusion(path.parent.parent, device=device)
         return load_autoencoder(path.parent, device=device)
-    if saved.get("format_version") != 1:
-        raise ValueError("Unrecognized model checkpoint format")
+    raise ValueError(
+        "Expected a selected component checkpoint or portable model bundle"
+    )
 
-    # Historical combined files contain flat constructor records, not live configs.
-    record, preprocessor = saved["config"], saved["preprocessing"]
-    component_parameters = saved.get("component_parameters")
-    if component_parameters is None:
-        component_parameters = {}
-        for component in ("atmosphere", "ocean"):
-            component_parameters[component] = dict(
-                width=record["ae_width"],
-                latent_channels=record["latent_channels"],
-                mesh_levels=record["mesh_levels"],
-                refiners=record["refiners"],
-                rotation=record["rotation"],
-                co2_film_levels=record.get("co2_film_levels", ()),
-                condition_on_co2=record.get("condition_on_co2", True),
-                refiner_mlp_ratio=record.get("refiner_mlp_ratio", 0),
-                residual_film_only=record.get("residual_film_only", False),
-                mask_policy=record.get("mask_policy", "legacy"),
-                transfer_bypass=record.get("transfer_bypass", False),
-                spatial_latent_normalization=record.get(
-                    "spatial_latent_normalization", False
-                ),
-                encoder_full_path_film=record.get("encoder_full_path_film", False),
-                encoder_conditioned_pooling=record.get(
-                    "encoder_conditioned_pooling", False
-                ),
-                variational=record.get("variational", False),
-                mask_aware=component == "ocean"
-                and record.get("ocean_mask_aware", False),
-            )
-            if "condition_transfers" in record:
-                component_parameters[component]["condition_transfers"] = record[
-                    "condition_transfers"
-                ]
-            if "film_hidden_width" in record:
-                component_parameters[component]["film_hidden_width"] = record[
-                    "film_hidden_width"
-                ]
+
+def load_normalizer(run, component):
+    """Load fitted channel moments without accessing the training latent arrays.
+
+    The legacy fallback is read-only; export_normalizers upgrades an old run in
+    a destination chosen by the caller. Sidecars bind moments to weights and
+    preprocessing, and retain the source-cache hash used by diffusion training.
+    """
+    directory = Path(run) / component
+    sidecar = directory / "normalizer.pt"
+    if sidecar.exists():
+        record = load_checkpoint(sidecar)
+        for filename, key in (
+            ("model.pt", "model_digest"),
+            ("setup.pt", "setup_digest"),
+        ):
+            if file_digest(directory / filename) != record[key]:
+                raise ValueError(f"{component} scaler belongs to different {filename}")
+    else:
+        cache = load_latents(run, component)
+        record = {
+            key: cache[key]
             for key in (
-                "film_month_width",
-                "film_month_depth",
-                "film_co2_width",
-                "film_co2_depth",
-            ):
-                if key in record:
-                    component_parameters[component][key] = record[key]
-    components = []
-    for component in ("atmosphere", "ocean"):
-        prepared = preprocessor.for_component(component)
-        components.append(
-            build_autoencoder(
-                component_parameters[component],
-                saved["statics"],
-                len(prepared.variables),
-                device,
-                static_fields=prepared.static_tensor(saved["statics"]),
-                preprocessor=prepared,
-                latent_normalizer=saved["normalizers"][component],
+                "normalizer",
+                "training_time",
+                "validation_time",
+                "model_digest",
+                "setup_digest",
             )
-        )
-    transition_parameters = saved.get("transition_parameters")
-    if transition_parameters is None:
-        transition_parameters = dict(
-            atmosphere_latent_channels=components[0].encoder.latent_channels,
-            ocean_latent_channels=components[1].encoder.latent_channels,
-            n_latent_tokens=components[0].encoder.geometry.meshes[-1].n_nodes,
-            width=record["transition_width"],
-            depth=record["transition_depth"],
-            n_heads=record["transition_heads"],
-            ffn_ratio=record["transition_ffn_ratio"],
-            time_embedding_channels=record["time_embedding_channels"],
-            atmosphere_tau=record["atmosphere_tau"],
-            ocean_tau=record["ocean_tau"],
-            coupling=record["coupling"],
-            cross_gradients=record["cross_gradients"],
-        )
-    transition = None
-    if saved["transition"] is not None:
-        transition = CoupledLatentDiffusion(**transition_parameters).to(device)
-        transition.load_state_dict(saved["transition"])
-        transition.eval()
-    model = ClimateModel(
-        *components,
-        transition,
-        preprocessor=preprocessor,
-        statics=saved["statics"],
-        atmosphere_normalizer=saved["normalizers"]["atmosphere"],
-        ocean_normalizer=saved["normalizers"]["ocean"],
-        batch_size=saved.get("inference_batch_size", 4),
+        }
+        record["latent_cache_digest"] = file_digest(directory / "latents.pt")
+    scaler = record["normalizer"]
+    channels = load_checkpoint(directory / "model.pt")["parameters"]["latent_channels"]
+    if (
+        scaler.mean.shape != (channels,)
+        or scaler.std.shape != (channels,)
+        or not torch.isfinite(scaler.mean).all()
+        or not torch.isfinite(scaler.std).all()
+        or (scaler.std <= 0).any()
+        or getattr(scaler, "monthly", False)
+    ):
+        raise ValueError("Expected one fitted mean/std per latent channel")
+    return record
+
+
+def export_normalizers(source, destination=None):
+    """Write cache-independent scaler sidecars into a run's component directories."""
+    destination = Path(source if destination is None else destination)
+    for component in ("atmosphere", "ocean"):
+        record = load_normalizer(source, component)
+        target = destination / component / "normalizer.pt"
+        if not target.exists():
+            atomic_save(record, target)
+        else:
+            existing = load_checkpoint(target)
+            for key in ("model_digest", "setup_digest", "latent_cache_digest"):
+                if existing[key] != record[key]:
+                    raise ValueError(f"Changed scaler source: {target}")
+
+
+def decode_chunk(run, chunk, *, device=None, batch_size=4):
+    """Decode a saved latent chunk with its recorded forcing, without training caches."""
+    saved = load_checkpoint(chunk) if isinstance(chunk, (str, Path)) else chunk
+    model = load_models(run, device=device, batch_size=batch_size, diffusion=False)
+    identity = saved["identity"]["models"]
+    for component in ("atmosphere", "ocean"):
+        if identity[component] != model.run_identity[component]:
+            raise ValueError(
+                f"Latent archive uses different {component} decoding artifacts"
+            )
+    return xr.merge(
+        model.decode(saved["atmosphere"], saved["ocean"], co2=saved["co2"]),
+        compat="no_conflicts",
     )
-    load_autoencoder_weights(model.autoencoder, saved["autoencoder"])
-    model.autoencoder.eval()
-    for name in saved.get("frozen_modules", []):
-        getattr(model, name).requires_grad_(False)
-    model.stages = saved["stages"]
-    model.initialization_moments = saved.get("initialization_moments", {})
-    # Preserve historical archive metadata exactly; these records are not live configs.
-    model._checkpoint_config = record
-    if "component_parameters" in saved:
-        model.component_parameters = component_parameters
-        if "transition_parameters" in saved:
-            model.transition_parameters = transition_parameters
-    if "inference_batch_size" not in saved:
-        del model.inference_batch_size
-    model.training_settings = saved.get(
-        "training_settings",
-        {
-            "atmosphere": dict(
-                training_defaults(), **record.get("autoencoder_training", {})
-            ),
-            "diffusion": dict(
-                training_defaults(), **record.get("diffusion_training", {})
-            ),
-        },
-    )
-    if "run_identity" in saved:
-        model.run_identity = saved["run_identity"]
-    return model

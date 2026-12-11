@@ -1,197 +1,230 @@
-# Monthly diffusion: VAE–ENSO baseline
+# Monthly diffusion: Derecho campaign
 
-This branch preserves the coupled model selected in December 2026: two spherical
-beta-VAEs and a two-block factorized-FiLM latent DiT. It includes the actual model
-implementation, editable training loops, autonomous rollout, and the diagnostics
-used to evaluate the model. Older experiment entry points are excluded.
+This branch preserves the numerical model in `release/vae-enso-v1` at
+`c73f3b7424ed368c625cf91fe47f67b3ad124ee6`. The reference is the β=0.01 VAE pair
+`ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01` and its
+`transition_factorized_2blocks` model. `provenance/baseline.json` records the
+selected checkpoints, preprocessing, training choices and external artifact hashes.
+The release branch remains available; this cleanup introduces no new architecture.
 
-The strongest result is the long stationary-CO2 control: ENSO-like variability,
-a negative annual-lag ACF and recharge/teleconnection structure persist over
-135 years. High-forcing extrapolation remains a limitation: the rising-CO2 run
-loses ENSO variance. This release freezes that result; it does not claim to fix it.
+There are four experiment drivers. Training loops are in the drivers, numerical
+operations are in `monthly_diffusion`, and file/metric helpers are in
+`scripts/_support`. Only `monthly_diffusion*` is installed. No training data,
+weights or generated trajectories are committed.
 
-## Install
+## Install and inputs
 
-Use Python 3.11 or newer on Linux or macOS. Install the appropriate PyTorch build
-for your GPU first, then from this checkout:
-
-```bash
-python -m pip install -e '.[workflows,plots,test]'
-python -m pytest -q
-```
-
-The scripts use CUDA, MPS or CPU, and expose `DEVICE` near the top. Cartopy may
-download Natural Earth coastlines on its first plotting call. Tested package
-versions are recorded in `provenance/tested_environment.json`; exact training
-trajectories are not guaranteed across hardware/PyTorch versions.
-
-## Run the baseline from data
-
-Open `scripts/train_autoencoders.py` and edit `DATA_ROOT`, `DATA`, `CO2`, and
-`RUN_DIR`. It trains atmosphere and then ocean, fits preprocessing on training
-months only, exports both selected models, and caches their posterior-mean
-latents. No older experiment, checkpoint or separately installed legacy model
-is required. Architecture and optimizer choices are ordinary assignments in
-that script, followed by the training loops.
-
-Input is a canonical monthly NetCDF or Zarr dataset from monthly-diffusion-data:
-`time`, `lat`, `lon`, physical variables in the documented source units, and
-`phi_s`/`lsm` statics. The CO2 file supplies monthly ppm. The default dataset is
-E3SMv2 member r1i1p1f1, 1850–2100. Missing values define variable support;
-constant valid sea-ice cells remain training targets.
-
-The default output is `runs/vae_enso`. If you change that directory, change the
-top-level `RUN`, `AE_RUN` or `SOURCE_RUN` assignment in the downstream scripts
-you use. Data and training periods are then read from its saved `run.json`.
-For ensemble-based diagnostics, also set `REFERENCE_PATHS` in
-`scripts/beta_vae/analyze_ae_enso.py` to the available E3SM members (at least two).
-The supplied comparison uses five reference members and three generated members.
-
-Run everything sequentially, including both prescribed and stationary forcing:
+Use Python 3.11 or newer and install PyTorch for the target machine first. From
+this checkout:
 
 ```bash
-bash scripts/run_pipeline.sh
+python -m pip install -e '.[test]'
 ```
 
-Or run the main stages separately:
+On Derecho, run training inside an allocated GPU job and use `--device cuda`.
+Each case uses its own `--run` directory, so jobs can share this checkout without
+editing Python files. There is no distributed-training or job-submission layer.
+Set the process walltime below the scheduler limit, leaving time to exit cleanly.
+
+Required inputs are one **canonical monthly member** NetCDF or consolidated Zarr
+file and a monthly CO₂ NetCDF file with `co2(time)` in ppm. Fields must use the
+checkpoint's native grid, units and names. The reader accepts `ohc300_700` as an
+alias for `ohc700_minus_ohc300`. It does not regrid or convert physical units.
+The member file must contain static `phi_s(lat,lon)` and `lsm(lat,lon)` and cover
+the complete requested training/validation intervals. Time must be contiguous
+and unique. Extra variables in the source file are ignored.
+
+The model variable order is:
+
+- Atmosphere: `sfcWind`, `t2m`, `tcwv`, `mtpr`, `mslp`, `olr`, `z500`,
+  `tau300_700`, `t850`, `t500`, `u200`, `v200`, `u50`, `ssrd`, `tau_x`, `tau_y`.
+- Ocean: `sst`, `ssh`, `sss`, `mld`, `sic`, `d20`, `ohc300`,
+  `ohc700_minus_ohc300`. There is no SIVOL input and no special ice loss weight.
+
+`monthly_diffusion/preprocessing.py` contains the ordered variable definitions
+and units. Positive fields use inverse softplus with the original scales:
+wind 5 m/s; water vapor 10 kg/m²; precipitation 1e-5 kg/m²/s; surface solar
+radiation 100 W/m²; mixed-layer depth 5 m; D20 50 m. SIC uses logit with clipping
+to [1e-4, 1−1e-4]. Other fields use identity. The inverse-softplus input floor is
+1e-6 in scaled units. Constant finite cells remain valid; missing cells retain
+per-variable masks. Annual zonal means and one **unweighted** residual standard
+deviation per variable are fitted using training months only. The reconstruction
+loss separately uses normalized cosine-latitude weights over valid cells.
+
+## Four commands
+
+Replace the example input paths. Both training drivers default to seed 20260716,
+1,000 epochs, batch size 4, patience 5, AdamW LR 1e-3, weight decay 1e-4,
+epsilon 1e-6, and EMA decay 0.995. Their maximum runtime defaults to four hours;
+`--walltime-hours` changes runtime, not the epoch budget or completion criterion.
+
+1. Train atmosphere and ocean β-VAEs, then cache their selected posterior means:
 
 ```bash
-python -u scripts/train_autoencoders.py
-python -u scripts/beta_vae/calibrate_noise.py
-python -u scripts/beta_vae/train_diffusion.py
-bash scripts/run_analysis.sh
+python -u scripts/train_autoencoders.py \
+  --data /data/e3sm_member.nc --co2 /data/co2_monthly.nc \
+  --run runs/member01_seed01 \
+  --train 1966-01 2006-12 --validation 1958-01 1965-12 \
+  --seed 20260716 --device cuda --walltime-hours 22
 ```
 
-Each training component has a four-hour budget, 1000-epoch maximum and patience
-five. The best EMA checkpoint is selected at completion or the time limit.
-Interrupted training restores optimizer, EMA and random state from `latest.pt`.
-Once `model.pt` is selected, rerunning the script keeps it and checks/finishes its
-exports rather than starting a new experiment. Use a new directory to retrain.
+Add `--stream` to read physical samples lazily instead of loading one component's
+training and validation fields into host memory. The fitted scaler always uses
+selected training posterior **means**, pooled over months and nodes: four means
+and four standard deviations per component. VAE training itself samples the
+posterior and minimizes equal-variable area MSE + 0.01 × mean KL per latent
+coordinate. Validation selects the best EMA using a fixed posterior-draw seed.
 
-Full-period AE reconstruction produces physical annual Zarr shards and can take
-substantial disk space. Outputs live under the run directory; you can place that
-directory on another volume. Rollouts save much smaller latent archives and
-decode one year at a time for the comparison. They resume from exact latent
-history, persistent noise and RNG state, never by re-encoding decoded fields.
+2. Refit noise memory for this AE pair:
 
-## Other initial states, ensemble sizes and forcings
+```bash
+python -u scripts/calibrate_noise.py --run runs/member01_seed01
+```
 
-`scripts/generate_rollout.py` is a standalone entry point for sensitivity runs.
-It requires only selected AE/DiT weights, latent scalers and the input data, not
-a full AE reconstruction archive. Edit:
+This fits pooled lag-one correlation after removing each latent coordinate's
+calendar-month mean and a linear time trend, then uses τ = −1/log(ρ₁), in months.
+The detrending is **only for calibration**: cached diffusion targets are unchanged.
+Calibration refuses unsupported correlations instead of silently substituting a
+noise timescale. It records hashes of both weights, preprocessing and caches.
 
-| Assignment | Meaning |
+3. Train the coupled transition using only cached means and CO₂:
+
+```bash
+python -u scripts/train_diffusion.py \
+  --ae-run runs/member01_seed01 \
+  --run runs/member01_seed01/transition_factorized_2blocks \
+  --seed 20260716 --device cuda --walltime-hours 22
+```
+
+The driver reads the AE files for provenance checks, but never constructs an AE
+or opens physical training fields. `--co2 /new/location/co2_monthly.nc` permits a
+relocated forcing file; its aligned values must match the AE training forcing.
+
+The objective uses two observed history months and three equally weighted forecast
+months. Generated histories remain attached across forecast steps. Each head sees
+detached cross-component context. Each component starts a fresh calibrated AR(1)
+chain per window; the **same draw** corrupts that month's target and seeds the
+sampler generating the next history. Diffusion levels are freshly drawn per sample
+from the 1,000-level schedule. Backpropagation uses 0.01 × loss; selection and
+reported validation MSE are unscaled. Seven denoising evaluations generate
+training histories. Validation averages two fixed random seeds.
+
+4. Generate a latent-only autonomous ensemble:
+
+```bash
+python -u scripts/generate_rollout.py \
+  --run runs/member01_seed01/transition_factorized_2blocks \
+  --data /data/initialization_member.nc --co2 /data/co2_monthly.nc \
+  --output runs/member01_seed01/rollouts/ssp370_seed41 \
+  --start 1966-01 --months 1620 --members 3 --seed 41 \
+  --device cuda --walltime-hours 22
+```
+
+`--start` is the **first predicted month**. The member file must supply the two
+preceding observations. They are encoded using their observed CO₂. Add
+`--constant-co2 348.040157969405` for stationary forcing after initialization;
+this does not retroactively change how the initial observations are encoded.
+The forcing trajectory must cover every requested month; no extrapolation is
+inferred. Ensemble IDs are zero-based integers. Changing initialization member,
+forcing, seed, member count, model, or sampler requires a new output directory.
+
+Evaluation always uses the 31 timesteps from `refined_timesteps(5)`, retaining all
+seven training evaluations. Both training and inference use the same paired
+DPM-Solver++ 2M midpoint implementation, v-prediction and Jacobi coupling.
+
+## Completion, interruption and restart
+
+Rerun the **same command** after interruption. No special resume flag is needed.
+`latest.pt` is an atomic completed-epoch transaction containing online weights,
+optimizer, EMA, RNG, counters, history and the best EMA snapshot. An interrupted
+partial epoch is replayed from that transaction. An epoch-zero transaction covers
+interruption before the first validation. SIGTERM, SIGINT and SIGUSR1 request
+interruption at the next check. Exit status 75 means interrupted, not completed.
+A hard kill also leaves the last atomic checkpoint usable.
+
+Only early stopping or the epoch budget publishes `model.pt`. Walltime expiry
+does not select a best model or advance to another training stage. Thus sequential
+scheduler jobs should require the previous command to exit successfully. A
+selected stage is retained when the command is repeated; use a new run directory
+to start a new fit. `--epochs` can extend an **interrupted**, unfinished run.
+
+Rollouts commit 12-month chunks (and a final shorter chunk). A restart retains
+both history months, their dates, the last terminal noise for each component,
+CPU/device RNG state, and the step counter. It does **not** re-encode decoded
+fields. On interruption within a chunk, at most that unfinished chunk is replayed.
+There is no full monthly noise archive. Same-device interrupted/uninterrupted
+rollouts are tested for exact equality; bitwise identity across devices or
+PyTorch versions is not promised.
+
+## Retain these artifacts
+
+| Purpose | Files |
 | --- | --- |
-| `RUN` | Directory containing `diffusion/`, `atmosphere/`, `ocean/`, `run.json` |
-| `OUTPUT` | New directory for this initialization/forcing/seed combination |
-| `INITIAL_DATA` | Another canonical member file, or `None` for the training member |
-| `FIRST_MONTH` | First predicted month; the preceding two months are observed history |
-| `MONTHS`, `MEMBERS`, `SEED` | Forecast length, independent ensemble size and noise seed |
-| `FORCING_FILE` | Alternative monthly ppm file, or `None` for the original |
-| `CONSTANT_CO2_PPM` | Fixed rollout forcing, or `None` for prescribed forcing |
-| `DECODE` | Also write native-grid physical NetCDF chunks |
+| Decode latents | `atmosphere/{model,setup,normalizer}.pt`, `ocean/{model,setup,normalizer}.pt`, `run.json`, and latent chunks |
+| Continue rollout | Above, `diffusion/{model,setup}.pt`, rollout `identity.json`, `initial_state.pt`, all committed `chunk-*.pt`, initialization source and forcing files |
+| Resume unfinished training | Above where available, component `latest.pt`, `setup.pt`, `training_options.pt`, `objective.json`, `initial_weights.pt`, original inputs; diffusion also needs the two `latents.pt` caches and `calibration.json` |
+| Audit/retrain | Keep `provenance/baseline.json`, run/AE-source records, calibration, initial weights, history CSVs/logs, selected checkpoints and training caches |
 
-```bash
-python -u scripts/generate_rollout.py
+`setup.pt` retains fitted physical transforms, masks, centers/scales, statics,
+geometry parameters and split provenance. `normalizer.pt` contains channel
+moments, dates and hashes tying them to the selected AE and original latent cache.
+`latents.pt` is needed for calibration/retraining, **not inference or decoding**.
+The transition directory uses relative links to AE artifacts: preserve their
+source directories or copy the link targets when transferring a run.
+
+Each latent chunk stores atmosphere/ocean arrays, dates, member IDs, actual
+forcing values, model/scaler identities and boundary restart state. Decode only
+the chunks you need, using the installed package:
+
+```python
+from monthly_diffusion import decode_chunk
+
+fields = decode_chunk(
+    "runs/member01_seed01/transition_factorized_2blocks",
+    "runs/member01_seed01/rollouts/ssp370_seed41/chunk-00010.pt",
+    device="cuda",
+)
+fields.to_netcdf("selected_months.nc")
 ```
 
-Initialization always uses observed CO2 when encoding the two history months.
-Constant forcing is applied only afterwards. Different initial states with the
-same seed share the noise sequence; different seeds provide independent draws.
-Identity checks reject resuming an archive with changed settings or models.
-This general script supports any start month and partial final years. The
-`beta_vae` comparative-analysis scripts intentionally retain the original
-1966–2100 windows and archive layout; they are not automatically retargeted to
-arbitrary sensitivity archives. Set `DECODE=True` to export physical fields for
-those cases and use the reusable functions in `workflows/analysis/`.
+For array-level work, `load_models(run)` returns `model.encode(atmos, ocean, co2=...)`,
+`model.transition.sample(...)`, `model.decode(a, o, co2=...)`, and
+`model.rollout(..., state=...)`. `Forecast.state_dict()` supplies restart state;
+`monthly_diffusion.checkpoints.atomic_save` writes it. `load_autoencoder` and
+`load_diffusion` also load individual selected models. Legacy parameter-name and
+preprocessing-object paths are translated when loading the winning checkpoints.
+Old releases that stored scalers only inside caches can be upgraded explicitly
+with `monthly_diffusion.loading.export_normalizers(run)` before removing caches.
 
-For new training members or periods, copy/edit the training script, select a new
-run directory, and refit both preprocessing and noise calibration. Do not reuse
-another member's fitted normalization by accident.
+## What changed and how it was checked
 
-## What is frozen
+- Kept the M4/M3/M2 width-32, four-channel shared-FiLM β-VAE, 6/6/4 refiners,
+  raw fixed-transfer bypasses, variational heads and ocean support masks.
+- Kept the factorized two-block width-152/eight-head DiT (2,068,152 total
+  parameters), calendar conditioning and target-month log(CO₂/280).
+- Moved active reconstruction/KL/rollout losses into `losses.py`, calibration and
+  regression math into `calibration.py`, and the paired sampler plus timestep
+  refinement into `sampler.py`. Retained geometry/ECC dependencies, including
+  `_ecc_reference.py`.
+- Removed `workflows/`, plotting/reconstruction/analysis drivers, alternate
+  denoisers/coupling modes, weather support, guidance/background/prognostic and
+  dynamics experiments. Removed full-period physical reconstruction from the
+  default pipeline. Old code remains on the release branch.
+- Extracted identity guards and initial-weight records before deleting their old
+  analysis modules. Training bookkeeping is outside the installed package.
 
-| Component | Selected implementation |
-| --- | --- |
-| Autoencoders | M4/M3/M2, width 32, four latent channels, 6/6/4 ECC refiners per side |
-| AE transfers | Raw mean-pooling/interpolation bypass plus conditioned learned transfer |
-| AE conditioning | Shared encoder/decoder factorized FiLM; statics, month, `log(CO2/280)`; residual paths only |
-| AE conditioning MLPs | Month width 64/depth 7; CO2 width 64/depth 2 |
-| VAE objective | Equal-variable latitude-weighted reconstruction MSE + 0.01 × mean KL per latent coordinate |
-| Physical preprocessing | Canonical inverse-softplus/logit transforms; annual zonal centering; **unweighted shared** std per variable |
-| Ocean variables | SST, SSH, SSS, MLD, SIC, D20, OHC300, OHC300–700; no SIVOL |
-| Latents for DiT | Deterministic posterior means; training-fitted mean/std per channel |
-| DiT | Coupled factorized frozen-style attention, 2 blocks, width 152, 8 heads, calendar width 304; 2,068,152 parameters total |
-| DiT conditioning | Current/previous/target month, diffusion noise level, target `log(CO2/280)`; whole-state factorized FiLM |
-| Transition objective | Three forecast steps, two history months; attached histories; Jacobi coupling, no cross-component gradients |
-| Diffusion noise | Fresh calibrated AR(1) chain, consistently shared between target corruption and sampled rollout history |
-| Sampling | 7 denoising evaluations during training; 31 for evaluation |
-| Optimizer | AdamW, LR 0.001, weight decay 0.0001, epsilon 0.000001, batch 4; EMA 0.995 |
-| Periods | Train 1966–2006; validation 1958–1965 |
+Run `python -m pytest -q`. `tests/parity_probe.py` runs the same numerical probe
+in separate interpreters against the pinned release and this branch. To repeat
+production-weight parity, provide `PARITY_REFERENCE` (a checkout at the commit
+above) and `WINNER_RUN` (the original AE run directory) to pytest. External
+checkpoint hashes are checked against `provenance/baseline.json` first.
 
-The legacy `gridpoint_scaling="local"` option in **annual-zonal** mode means the
-historical unweighted shared scalar scale. It does not mean per-gridpoint scaling
-in this configuration. The reconstruction loss still uses valid-cell cosine
-latitude weights, normalized separately for every variable.
-
-Noise timescales are calibrated from training latents after removing monthly
-means and a linear trend **for that diagnostic only**. Diffusion trains on the
-original normalized latent values. The selected fit was approximately 0.5224
-months for atmosphere and 3.0289 months for ocean; fresh AEs get fresh fits.
-
-## Code and artifacts
-
-- `monthly_diffusion/`: geometry, ECCs, encoder/decoder, FiLM, denoiser, preprocessing,
-  checkpoint loading and monthly forecast iterator. These modules were copied
-  unchanged from the selected implementation, including shared optional classes
-  needed for existing checkpoint compatibility.
-- `scripts/train_autoencoders.py`: both explicit VAE training loops.
-- `scripts/beta_vae/train_diffusion.py`: explicit coupled diffusion training loop.
-- `scripts/beta_vae/`: PCA, calibration, AE trajectories, paired forced/control
-  rollouts, global means, forced maps, ENSO, PDO/NAO/QBO and recharge diagnostics.
-- `workflows/`: data readers, checkpoint/training bookkeeping and analysis helpers.
-- `provenance/`: source hashes, selected model identities, environment and parity
-  checks. Checkpoints, datasets and generated plots are **not** in Git.
-
-For the active architecture, start at `FiLM`, `RefinementBlock`, `Encoder` and
-`Decoder` in `monthly_diffusion/autoencoder.py`, and `CalendarFiLM`,
-`FrozenDiTBlock`, `FrozenDiT`, `LatentDiffusion` and `CoupledLatentDiffusion` in
-`monthly_diffusion/diffusion.py`. The training loss is `rollout_loss` in
-`workflows/training/losses.py`; the autonomous loop is `Forecast` in
-`monthly_diffusion/rollout.py`.
-
-The winning external artifact is
-`ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01`, with selected AE epochs
-308/276 and DiT epoch 70 in `transition_factorized_2blocks`. The similarly named
-posterior-sampling transition is not this baseline. `provenance/baseline.json`
-records hashes of the exact selected weights, setups and latent caches. Keep
-those files backed up separately; code alone cannot regenerate the same trained
-weights. For inference in another checkout, set `RUN` to the existing transition
-directory, or copy the run while preserving its component links and data paths.
-Recorded analysis/calibration identities also contain paths: use a fresh output
-directory after moving artifacts, and regenerate path-dependent diagnostics.
-
-The initial snapshot commit preserves the original experiment scripts verbatim.
-The portable scripts fit identical preprocessing from data and initialize new
-seeded weights instead of requiring the ancestor experiment's epoch-zero files.
-They reproduce the recipe, not the original optimization trajectory.
-
-## Interpreting the diagnostics
-
-ENSO ACFs, spectra and spread are calculated **per member**, then summarized.
-Generated members have their time-matched ensemble mean removed; deterministic
-AE reconstructions use the reference ensemble mean. This is not an ACF of the
-ensemble-mean trajectory. Finite-ensemble corrections are recorded in products.
-
-Global means and the scalar Niño3.4/NAO/QBO indices use native-resolution fields.
-The extended mode/teleconnection and spatial band-variance caches use 5°
-area-weighted averages after native decoding. PDO is fitted on those coarse SST
-fields. Variance of a spatial average differs from average native-grid variance;
-do not interpret these maps as gridpoint-scale fidelity. The earlier global
-climate/forced-response comparison uses native-grid maps.
-
-Validation includes exact CPU inference parity with the original selected model,
-fresh preprocessing parity for all 24 variables, tiny end-to-end AE/DiT training,
-posterior-mean caches, correlated noise, checkpoint export and exact resume.
-Those checks do not substitute for independent training-seed/member experiments
-or resolve high-forcing extrapolation.
+The cleanup was verified on CPU with both reproducible small fixtures and the
+actual winning weights. Preprocessing fits, posterior means, decoded fields and
+masks, calibration τ, three-step losses and gradients, and 31-evaluation samples
+matched bit for bit. Tests also cover calibration identity rejection, physical
+units, masked area losses, shared corruption/sampling noise, attached histories,
+training/rollout interruption and decoding with both training caches removed.
+CUDA/Derecho numerical parity still needs a check on that hardware. See
+`provenance/cleanup_verification.json` for the local verification record.
+The other provenance records describe the pinned release and are retained unchanged.

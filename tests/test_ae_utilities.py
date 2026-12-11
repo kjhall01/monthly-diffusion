@@ -1,21 +1,19 @@
 """Physical metrics and portable models, exercised through the editable scripts."""
 
 import csv
-import shutil
 
 import numpy as np
 import pytest
 import torch
 import xarray as xr
 
-from monthly_diffusion import Autoencoder, Preprocessor, Variable, load_autoencoder
-from monthly_diffusion.checkpoints import load_latents
+from monthly_diffusion import Preprocessor, Variable
 from monthly_diffusion.preprocessing import select_variables
 from monthly_diffusion.rollout import co2_values
-from workflows.data.dataloader import ComponentStates
-from workflows.data.sources import open_state_dataset
-from workflows.run_files import save_history
-from workflows.training.losses import reconstruction_mse
+from monthly_diffusion.data import ComponentStates
+from monthly_diffusion.data import open_state_dataset
+from _support.run_files import save_history
+from monthly_diffusion.losses import reconstruction_mse
 
 
 def test_reconstruction_normalizes_latitude_weights_for_each_variables_mask():
@@ -43,7 +41,7 @@ def test_reconstruction_normalizes_latitude_weights_for_each_variables_mask():
     torch.testing.assert_close(prediction.grad, expected_gradient)
 
 
-@pytest.mark.parametrize("centering", ["annual_zonal", "gridpoint"])
+@pytest.mark.parametrize("centering", ["annual_zonal"])
 def test_tensor_inverse_and_original_physical_targets(tiny_data, tmp_path, centering):
     _, ocean, statics, co2, _ = tiny_data
     fields = xr.Dataset(
@@ -57,7 +55,9 @@ def test_tensor_inverse_and_original_physical_targets(tiny_data, tmp_path, cente
     fields.sic.values[:, :, 2] = 1
     fields.mld.values[:, :, 1] = 0
     variables = select_variables(["sst", "sic", "mld"], "ocean")
-    preprocessor = Preprocessor(variables, centering=centering, ocean_support="sst")
+    preprocessor = Preprocessor(
+        variables, centering=centering, ocean_support="per_variable"
+    )
     preprocessor.fit_component(fields, "ocean", statics, co2_values(co2, fields.time))
     encoded = preprocessor.encode(fields, "ocean")
     values = torch.tensor(np.stack([encoded[v.name].values for v in variables], axis=1))

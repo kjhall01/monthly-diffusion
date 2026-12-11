@@ -17,14 +17,14 @@ import torch
 
 from monthly_diffusion._geometry.builders import (
     make_equiangular_grid,
-    make_equiangular_grid_from_xarray,
+    make_equiangular_grid_from_xarray as make_equiangular_grid_from_xarray,
     make_icosphere,
-    make_fibonacci_sphere,
+    make_fibonacci_sphere as make_fibonacci_sphere,
 )
 from monthly_diffusion._geometry.connectivity import (
     build_barycentric_map,
     build_mesh_adjacency_map,
-    build_k_hop_mesh_map,
+    build_k_hop_mesh_map as build_k_hop_mesh_map,
     build_radius_map,
 )
 from monthly_diffusion._geometry.geometry import xyz_to_latlon
@@ -192,9 +192,18 @@ def build_mesh_hierarchy(
     )
 
 
-from monthly_diffusion._geometry.graph import EdgeSet, SphericalMap
-from monthly_diffusion._geometry.geometry import latlon_to_xyz, compute_edge_features
-from monthly_diffusion._geometry.connectivity import build_spherical_delaunay_faces
+# Public geometry aliases also support legacy checkpoint/type imports.
+from monthly_diffusion._geometry.graph import (
+    EdgeSet as EdgeSet,
+    SphericalMap as SphericalMap,
+)
+from monthly_diffusion._geometry.geometry import (
+    latlon_to_xyz as latlon_to_xyz,
+    compute_edge_features as compute_edge_features,
+)
+from monthly_diffusion._geometry.connectivity import (
+    build_spherical_delaunay_faces as build_spherical_delaunay_faces,
+)
 
 
 def spherical_voronoi(graph):

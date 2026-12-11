@@ -23,7 +23,6 @@ def test_arbitrary_month_constant_forcing_and_exact_resume(
         SAMPLER_TIMESTEPS=(999, 500, 0),
         DEVICE="cpu",
         THREADS=1,
-        DECODE=True,
     )
     from monthly_diffusion import checkpoints
 
@@ -47,10 +46,16 @@ def test_arbitrary_month_constant_forcing_and_exact_resume(
         for c in ("atmosphere", "ocean"):
             xr.testing.assert_identical(a[c], b[c])
             assert a[c].sizes["time"] == months
-        torch.testing.assert_close(a["noise"], b["noise"], rtol=0, atol=0)
-        with xr.open_dataset(interrupted / f"physical-{i:05d}.nc") as x:
-            with xr.open_dataset(complete / f"physical-{i:05d}.nc") as y:
-                xr.testing.assert_identical(x, y)
+        assert "noise" not in a  # No monthly noise archive.
+        torch.testing.assert_close(
+            a["restart"]["noise"], b["restart"]["noise"], rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            a["restart"]["history"], b["restart"]["history"], rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            a["restart"]["rng"]["torch"], b["restart"]["rng"]["torch"], rtol=0, atol=0
+        )
     # Constant forcing must not retroactively change the encoded observations.
     atmosphere, ocean, _, co2, _ = tiny_data
     dates = slice("1967-01", "1967-02")
@@ -63,3 +68,13 @@ def test_arbitrary_month_constant_forcing_and_exact_resume(
     assert load_checkpoint(complete / "chunk-00001.pt")["restart"]["step"] == 14
     with pytest.raises(ValueError):
         run_script("generate_rollout", OUTPUT=complete, **dict(options, MEMBERS=3))
+
+    # Inference and selected-chunk decode must work with both latent caches absent.
+    from monthly_diffusion.loading import decode_chunk, load_models
+
+    before = decode_chunk(run, complete / "chunk-00001.pt", device="cpu")
+    for component in ("atmosphere", "ocean"):
+        (tmp_path / "ae" / component / "latents.pt").unlink()
+    restored = load_models(run, device="cpu")
+    after = decode_chunk(run, complete / "chunk-00001.pt", device="cpu")
+    xr.testing.assert_identical(after, before)

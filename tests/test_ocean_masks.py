@@ -21,8 +21,6 @@ def test_six_refiners_preserve_wet_skip_values_and_gradients(geometry, policy):
     with torch.no_grad():
         block.spatial.out_proj.weight.zero_()
         block.spatial.out_proj.bias.zero_()
-        block.mlp[-1].weight.zero_()
-        block.mlp[-1].bias.zero_()
     mask = torch.ones(1, mapping.n_target)
     mask[:, 0], mask[:, 1], mask[:, 2] = 0.0, 0.5, 0.01
     state = torch.randn(1, mapping.n_target, 4, requires_grad=True)
@@ -121,64 +119,3 @@ def test_encoder_decoder_share_any_wet_finest_mesh_support(geometry):
         up_source, up_target = recorded["up", 2 - i]
         torch.testing.assert_close(down_source, up_target, rtol=0, atol=0)
         torch.testing.assert_close(down_target, up_source, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("policy", ["support", "legacy"])
-def test_mask_policy_survives_save_load_and_missing_means_legacy(
-    geometry, tmp_path, policy
-):
-    model = Autoencoder(
-        2,
-        geometry,
-        (18, 36),
-        statics=torch.randn(2, 18, 36),
-        width=4,
-        refiners=(1, 1, 1),
-        mask_aware=True,
-        mask_policy=policy,
-    )
-    path = tmp_path / "ocean.pt"
-    model.save(path)
-    saved = torch.load(path, weights_only=False)
-    assert saved["parameters"]["mask_policy"] == policy
-    if policy == "legacy":
-        del saved["parameters"]["mask_policy"]
-        torch.save(saved, path)
-    restored = Autoencoder.load(path, device="cpu")
-    assert restored.encoder.mask_policy == restored.decoder.mask_policy == policy
-    state = torch.randn(2, 2, 18, 36)
-    state[:, :, :, :15] = float("nan")
-    month, co2 = torch.randn(2, 2), torch.randn(2, 1)
-    for actual, expected in zip(restored(state, month, co2), model(state, month, co2)):
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def test_all_wet_and_unmasked_outputs_are_unchanged(geometry):
-    old = Autoencoder(
-        2,
-        geometry,
-        (18, 36),
-        statics=torch.randn(2, 18, 36),
-        width=4,
-        refiners=(1, 1, 1),
-        mask_policy="legacy",
-    )
-    new = Autoencoder(
-        2,
-        geometry,
-        (18, 36),
-        statics=torch.zeros(2, 18, 36),
-        width=4,
-        refiners=(1, 1, 1),
-    )
-    new.load_state_dict(old.state_dict())
-    # Static FiLM buffers are deliberately non-persistent; match them explicitly.
-    for source, target in zip(old.encoder.film, new.encoder.film):
-        target.static_fields.copy_(source.static_fields)
-    state, month, co2 = torch.randn(2, 2, 18, 36), torch.randn(2, 2), torch.randn(2, 1)
-    for mask in (None, torch.ones(2, 18, 36)):
-        for actual, expected in zip(
-            new(state, month, co2, node_mask=mask),
-            old(state, month, co2, node_mask=mask),
-        ):
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)

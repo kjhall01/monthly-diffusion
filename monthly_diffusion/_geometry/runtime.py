@@ -37,9 +37,9 @@ class SphericalMapTensorCache:
     """Cache edge tensors moved from CPU graph maps to a runtime device/dtype."""
 
     def __init__(self) -> None:
-        self._cache: dict[
-            tuple[int, torch.device, torch.dtype], RuntimeEdgeTensors
-        ] = {}
+        self._cache: dict[tuple[int, torch.device, torch.dtype], RuntimeEdgeTensors] = (
+            {}
+        )
 
     def get(
         self,

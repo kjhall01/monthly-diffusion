@@ -1,0 +1,136 @@
+{
+  "verified_at_utc": "2026-12-11T15:56:33.227876+00:00",
+  "reference_commit": "c73f3b7424ed368c625cf91fe47f67b3ad124ee6",
+  "branch": "cleanup/derecho-campaign",
+  "source_of_truth": "provenance/baseline.json",
+  "baseline_sha256": "6bb62baa437d33763e5e2b8decf73eb8fcdf52bd388ced1a775cc1787b0bdbc0",
+  "winning_weights_available": true,
+  "winning_checkpoint_hashes_checked": true,
+  "environment": {
+    "python": "3.12.16",
+    "platform": "macOS-26.5.2-arm64-arm-64bit",
+    "device": "cpu",
+    "packages": {
+      "torch": "2.14.1",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "xarray": "2026.7.0",
+      "pandas": "3.1.1",
+      "cftime": "1.6.5",
+      "dask": "2026.8.0",
+      "netCDF4": "1.7.4",
+      "zarr": "2.18.7",
+      "pytest": "8.4.2"
+    }
+  },
+  "pytest": {
+    "passed": 37,
+    "skipped": 2,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 18.856,
+    "skipped_reason": "Two MPS-only ECC comparisons; MPS unavailable in this environment",
+    "warning": "Existing netCDF4 import emitted numpy.ndarray size changed. NetCDF read/write and end-to-end tests passed."
+  },
+  "parity": {
+    "comparison": "Separate interpreters with identical probe, inputs, seeds, weights and timesteps",
+    "tolerance": {
+      "rtol": 0,
+      "atol": 0,
+      "equal_nan": true
+    },
+    "small_fixture": [
+      "Physical preprocessing fit, annual zonal centers, unweighted residual scales, masks and transform endpoints",
+      "Per-channel latent scaler fit, normalization and inverse",
+      "AE initialization, sampled reconstructions, posterior means/log-variances, reconstruction/KL loss and gradients",
+      "Coupled DiT initialization, three-step losses, parameter/input gradients, 31-evaluation sampled latents"
+    ],
+    "production_weights": [
+      "Actual winning AE and DiT artifacts match hashes in baseline.json",
+      "Matched synthetic physical fields on the native production grid through saved preprocessing, posterior means and inverse decoding, including masks",
+      "AR(1) calibration on actual winning normalized training caches",
+      "Three-step transition loss and parameter/input gradients on matched seeded sequences",
+      "31-evaluation paired midpoint samples"
+    ],
+    "calibrated_tau_months": {
+      "atmosphere": 0.5223837373244207,
+      "ocean": 3.0288995863500796
+    },
+    "evaluation_timesteps": [
+      999,
+      934,
+      869,
+      804,
+      739,
+      674,
+      614,
+      554,
+      493,
+      433,
+      373,
+      322,
+      272,
+      221,
+      171,
+      120,
+      102,
+      84,
+      65,
+      47,
+      29,
+      24,
+      20,
+      15,
+      11,
+      6,
+      5,
+      4,
+      2,
+      1,
+      0
+    ]
+  },
+  "end_to_end": [
+    "Four actual drivers on a reproducible small physical dataset/architecture: both AEs, posterior-mean caches, real noise calibration, coupled transition, autonomous latent rollout and chunk decode",
+    "AE and diffusion interruption within epoch two: resumed model, optimizer, EMA, RNG and counters exactly match uninterrupted training; interruption publishes no final model",
+    "14-month two-member constant-CO2 rollout beginning in March, observed-CO2 initialization, exact interrupted/uninterrupted chunks, history and terminal noise",
+    "Matching model loading and chunk decoding after both training latent caches were removed",
+    "Identity checks reject changed calibration inputs, training periods and rollout configuration"
+  ],
+  "package": {
+    "wheel": "monthly_diffusion-1.0.0.dev0-py3-none-any.whl",
+    "sha256": "d812d546106e899704e16e32b4ef9f2dc8c1bef26695aa43de72926adeea908d",
+    "package_roots": [
+      "monthly_diffusion"
+    ],
+    "isolated_install": "PASS: load models and decode cache-free chunk outside checkout with workflows/scripts/_support imports blocked",
+    "cli_help": "All four drivers pass",
+    "lint": "ruff F401/F821, black --check, git diff --check passed"
+  },
+  "not_run": [
+    "CUDA/Derecho device parity and scheduler integration",
+    "Full-duration production retraining or new climate-statistics rollouts"
+  ],
+  "changes": {
+    "moved_into_package": [
+      "Active reconstruction, KL and rollout objectives",
+      "Calendar/trend regression and AR(1) calibration",
+      "Paired sampler and refined_timesteps",
+      "Canonical data readers and sequence construction"
+    ],
+    "removed": [
+      "workflows tree",
+      "Alternate denoisers/couplings and AE experiments",
+      "Six-hourly weather support",
+      "CO2 guidance/background/prognostic experiments",
+      "Old analysis, plotting, ablation and full-period reconstruction drivers"
+    ],
+    "drivers": [
+      "scripts/train_autoencoders.py",
+      "scripts/calibrate_noise.py",
+      "scripts/train_diffusion.py",
+      "scripts/generate_rollout.py"
+    ],
+    "artifacts": "Latents and forcing by default; standalone fitted scalers; boundary histories, last terminal noise and RNG for restart"
+  }
+}

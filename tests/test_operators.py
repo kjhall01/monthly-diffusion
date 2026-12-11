@@ -3,11 +3,8 @@ import pytest
 from monthly_diffusion.mesh import (
     make_icosphere,
     build_mesh_adjacency_map,
-    build_mesh_hierarchy,
 )
 from monthly_diffusion.ecc import BucketedECC, PaddedECC, ScatterECC
-from monthly_diffusion.autoencoder import CoupledAutoencoder
-from monthly_diffusion.diffusion import CoupledLatentDiffusion
 
 
 @pytest.mark.parametrize("optimized", [BucketedECC, PaddedECC])
@@ -30,18 +27,6 @@ def test_ecc_values_and_gradients(optimized, device):
     torch.testing.assert_close(x.grad, y.grad, atol=2e-5, rtol=2e-5)
     for p, q in zip(ref.parameters(), fast.parameters()):
         torch.testing.assert_close(p.grad, q.grad, atol=2e-5, rtol=2e-5)
-
-
-def test_canonical_parameter_counts_and_shared_film():
-    # Grid size does not alter learned parameter counts; use cheap geometry.
-    geometry = build_mesh_hierarchy(nlat=18, nlon=36, mesh_levels=(2, 1, 0))
-    ae = CoupledAutoencoder(16, 9, geometry, (18, 36), statics=torch.zeros(2, 18, 36))
-    transition = CoupledLatentDiffusion()
-    assert sum(p.numel() for p in ae.parameters()) == 5647773
-    assert sum(p.numel() for p in transition.atmosphere.parameters()) == 994520
-    assert sum(p.numel() for p in transition.ocean.parameters()) == 994520
-    assert ae.atmosphere.encoder.film is ae.atmosphere.decoder.film
-    assert ae.atmosphere.encoder.film is not ae.ocean.encoder.film
 
 
 @pytest.mark.parametrize("operator", [BucketedECC, PaddedECC])

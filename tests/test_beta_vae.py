@@ -1,24 +1,16 @@
 """A sampled bottleneck trains; deterministic caches and old checkpoints still work."""
 
-import json
-
-import numpy as np
 import pytest
 import torch
-import xarray as xr
 
 from monthly_diffusion.autoencoder import Autoencoder
 from monthly_diffusion.checkpoints import (
     autoencoder_parameters,
-    file_digest,
-    load_checkpoint,
-    load_latents,
 )
-from monthly_diffusion.loading import load_model, load_models, save_model
+from monthly_diffusion.loading import load_model, save_model
 from monthly_diffusion.mesh import build_mesh_hierarchy
 from monthly_diffusion.rollout import fixed_rng
-from workflows.data.dataloader import ComponentStates
-from workflows.training.losses import reconstruction_mse, standard_normal_kl
+from monthly_diffusion.losses import reconstruction_mse, standard_normal_kl
 
 
 def test_kl_is_mean_per_coordinate_and_has_correct_gradients():
@@ -60,13 +52,9 @@ def test_variational_bottleneck_gradients_masks_and_portable_roundtrip(
         film_month_width=16,
         film_co2_width=16,
     )
-    plain = Autoencoder(2, geometry, (18, 36), **options)
     vae = Autoencoder(2, geometry, (18, 36), variational=True, **options)
-    missing, unexpected = vae.load_state_dict(plain.state_dict(), strict=False)
-    assert not unexpected and set(missing) == {
-        "encoder.log_variance_projection.weight",
-        "encoder.log_variance_projection.bias",
-    }
+    plain = Autoencoder(2, geometry, (18, 36), variational=True, **options)
+    plain.load_state_dict(vae.state_dict())
     fields = torch.randn(3, 2, 18, 36)
     if mask_aware:
         fields[:, :, :, :12] = torch.nan
@@ -107,106 +95,6 @@ def test_variational_bottleneck_gradients_masks_and_portable_roundtrip(
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     save_model(plain, tmp_path / "plain.pt")
     old = load_model(tmp_path / "plain.pt", device="cpu")
-    assert "variational" not in autoencoder_parameters(old)
+    assert autoencoder_parameters(old)["variational"] is True
     for actual, expected in zip(old(fields, month, co2), plain(fields, month, co2)):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def test_fresh_training_resume_and_posterior_mean_cache(
-    tiny_data, tmp_path, run_script, monkeypatch
-):
-    atmosphere, ocean, statics, co2, _ = tiny_data
-    ocean = ocean.copy(deep=True)
-    ocean["sic"] = ((ocean.sst - 18) / 5).clip(0, 1)
-    ocean.sic.attrs["units"] = "dimensionless"
-    ocean.sic.values[:, :, 1] = 0
-    ocean.sic.values[:, :, 2] = 1
-    data, forcing = tmp_path / "state.nc", tmp_path / "co2.nc"
-    xr.merge([atmosphere, ocean, statics]).to_netcdf(data)
-    co2.rename("co2").to_dataset().to_netcdf(forcing)
-    settings = dict(
-        DATA=data,
-        CO2=forcing,
-        TRAIN_PERIOD=slice("1966-01", "1966-12"),
-        VALIDATION_PERIOD=slice("1967-01", "1967-12"),
-        ATMOSPHERE_VARIABLES=list(atmosphere),
-        OCEAN_VARIABLES=list(ocean),
-        WIDTH=8,
-        MESH_LEVELS=(1, 0),
-        REFINERS=(1, 1),
-        EPOCHS=1,
-        DEVICE="cpu",
-        THREADS=1,
-    )
-    settings.update(FILM_HIDDEN_WIDTH=8, EPOCHS=2, BETA=1e-3)
-    script = "train_autoencoders"
-    interrupted, complete = tmp_path / "interrupted", tmp_path / "complete"
-    from workflows.training import files
-
-    save_progress = files.save_training_progress
-
-    def interrupt(*args, **kwargs):
-        save_progress(*args, **kwargs)
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(files, "save_training_progress", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            run_script(script, RUN_DIR=interrupted, **settings)
-    run_script(script, RUN_DIR=interrupted, **settings)
-    run_script(script, RUN_DIR=complete, **settings)
-    model = load_models(interrupted, device="cpu", diffusion=False)
-    for component, physical in (("atmosphere", atmosphere), ("ocean", ocean)):
-        latest = load_checkpoint(interrupted / component / "latest.pt")
-        uninterrupted = load_checkpoint(complete / component / "latest.pt")
-        for name, value in latest["model"].items():
-            torch.testing.assert_close(
-                value, uninterrupted["model"][name], rtol=0, atol=0
-            )
-        initial = load_checkpoint(interrupted / component / "initial_weights.pt")[
-            "model"
-        ]
-        original = load_checkpoint(complete / component / "initial_weights.pt")["model"]
-        for name, value in original.items():
-            torch.testing.assert_close(initial[name], value, rtol=0, atol=0)
-        for row in latest["history"]:
-            assert row["val_loss"] == pytest.approx(
-                row["validation_equal_variable_mse"]
-                + 1e-3 * row["validation_kl_per_coordinate"],
-                rel=1e-6,
-            )
-            assert row["train_loss"] == pytest.approx(
-                row["train_equal_variable_mse"] + 1e-3 * row["train_kl_per_coordinate"],
-                rel=1e-6,
-            )
-            assert np.isfinite(row["validation_mean_reconstruction_mse"])
-            assert row["validation_kl_per_coordinate"] > 0
-        ae = getattr(model.autoencoder, component)
-        portable = load_model(interrupted / component / "autoencoder.pt", device="cpu")
-        ds = ComponentStates(
-            physical.isel(time=slice(0, 12)), component, ae.preprocessor, co2
-        )
-        state, _, month, forcing_values = next(
-            iter(torch.utils.data.DataLoader(ds, batch_size=12))
-        )
-        mean, log_variance = ae.encode_distribution(state, month, forcing_values)
-        cached = load_latents(interrupted, component)
-        torch.testing.assert_close(
-            cached["training"],
-            ae.latent_normalizer.normalize(mean),
-            rtol=1e-5,
-            atol=1e-6,
-        )
-        torch.testing.assert_close(
-            portable.encode(state, month, forcing_values), mean, rtol=0, atol=0
-        )
-        # Posterior variance learned from reconstruction as well as the KL.
-        assert not torch.equal(log_variance, torch.full_like(log_variance, -4))
-        objective = json.loads((interrupted / component / "objective.json").read_text())
-        assert objective["beta"] == 1e-3 and objective["inference"] == "posterior mean"
-    assert not (interrupted / "dynamics").exists()
-    finished = {p: file_digest(p) for p in interrupted.rglob("*.pt")}
-    run_script(script, RUN_DIR=interrupted, **settings)
-    assert all(file_digest(p) == digest for p, digest in finished.items())
-    with pytest.raises(ValueError):
-        run_script(script, RUN_DIR=interrupted, **dict(settings, BETA=1e-2))

@@ -2,7 +2,11 @@ import numpy as np
 import pytest
 import torch
 import xarray as xr
-from workflows.legacy_records import ModelSettings
+from types import SimpleNamespace
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from monthly_diffusion.preprocessing import Variable
 
 torch.set_num_threads(1)
@@ -12,10 +16,10 @@ torch.set_num_threads(1)
 def tiny_data():
     lat = np.arange(-85, 90, 10.0)
     lon = np.arange(5, 360, 10.0)
-    time = xr.date_range("1966-01-01", periods=24, freq="MS")
+    time = xr.date_range("1966-01-01", periods=48, freq="MS")
     coords = dict(time=time, lat=lat, lon=lon)
     rng = np.random.default_rng(4)
-    shape = (24, len(lat), len(lon))
+    shape = (48, len(lat), len(lon))
     a = xr.Dataset(
         {
             "t2m": (
@@ -34,6 +38,12 @@ def tiny_data():
         },
         coords=coords,
     )
+    # Shared persistent climate fluctuations survive spatial compression.
+    for field, rho in ((a.t2m, 0.75), (o.sst, 0.9)):
+        slow = rng.normal(size=len(time))
+        for i in range(1, len(slow)):
+            slow[i] = rho * slow[i - 1] + (1 - rho * rho) ** 0.5 * slow[i]
+        field.values += 3 * slow[:, None, None]
     a.t2m.attrs["units"] = "K"
     o.sst.attrs["units"] = "degrees C"
     o.sst.values[:, :, 0] = np.nan
@@ -44,9 +54,9 @@ def tiny_data():
         },
         coords=dict(lat=lat, lon=lon),
     )
-    co2time = xr.date_range("1966-01-01", periods=50, freq="MS")
-    co2 = xr.DataArray(np.linspace(320, 350, 50), dims="time", coords={"time": co2time})
-    config = ModelSettings(
+    co2time = xr.date_range("1966-01-01", periods=74, freq="MS")
+    co2 = xr.DataArray(np.linspace(320, 350, 74), dims="time", coords={"time": co2time})
+    config = SimpleNamespace(
         variables=[
             Variable("t2m", "atmosphere", "K", weight=0.5),
             Variable("sst", "ocean", "degrees C", weight=0.5),
@@ -73,6 +83,7 @@ def run_script():
     from pathlib import Path
 
     def execute(name, **values):
+        script_name = name
         path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
         tree = ast.parse(path.read_text())
         used = set()
@@ -110,7 +121,36 @@ def run_script():
 
         previous = sys.argv
         try:
-            sys.argv = [str(path)]
+            if script_name == "train_autoencoders":
+                sys.argv = [
+                    str(path),
+                    "--run",
+                    str(values["RUN_DIR"]),
+                    "--data",
+                    str(values["DATA"]),
+                    "--co2",
+                    str(values["CO2"]),
+                ]
+            elif script_name == "train_diffusion":
+                sys.argv = [
+                    str(path),
+                    "--run",
+                    str(values["RUN_DIR"]),
+                    "--ae-run",
+                    str(values["SOURCE_RUN"]),
+                ]
+            elif script_name == "generate_rollout":
+                sys.argv = [
+                    str(path),
+                    "--run",
+                    str(values["RUN"]),
+                    "--output",
+                    str(values["OUTPUT"]),
+                    "--start",
+                    values["FIRST_MONTH"],
+                ]
+            else:
+                sys.argv = [str(path)]
             exec(compile(tree, str(path), "exec"), namespace)
         finally:
             sys.argv = previous
@@ -122,8 +162,6 @@ def run_script():
 @pytest.fixture
 def train_small_run(run_script):
     from monthly_diffusion.loading import load_models
-    from monthly_diffusion.checkpoints import file_digest
-    import json
 
     def train(data, directory, *, device="cpu", condition_on_co2=True):
         a, o, statics, co2, config = data
@@ -137,8 +175,8 @@ def train_small_run(run_script):
             RUN_DIR=directory,
             DATA=physical,
             CO2=forcing,
-            TRAIN_PERIOD=slice("1966-01", "1966-12"),
-            VALIDATION_PERIOD=slice("1967-01", "1967-12"),
+            TRAIN_PERIOD=slice("1966-01", "1968-12"),
+            VALIDATION_PERIOD=slice("1969-01", "1969-12"),
             ATMOSPHERE_VARIABLES=["t2m"],
             OCEAN_VARIABLES=["sst"],
             WIDTH=8,
@@ -148,30 +186,18 @@ def train_small_run(run_script):
             DEVICE=device,
             THREADS=1,
         )
-        calibration = dict(
-            source_run=str(directory),
-            treatment="monthly_and_trend_removed",
-            components={},
-        )
-        for component, tau in (("atmosphere", 0.5), ("ocean", 2.0)):
-            calibration["components"][component] = dict(
-                tau_months=tau,
-                rho1=float(np.exp(-1 / tau)),
-                **{
-                    key: file_digest(directory / component / filename)
-                    for filename, key in (
-                        ("model.pt", "model_digest"),
-                        ("setup.pt", "setup_digest"),
-                        ("latents.pt", "latent_cache_digest"),
-                    )
-                },
-            )
-        path = directory / "analysis/latent_memory/calibration.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(calibration))
+        import runpy
+
+        script = Path(__file__).resolve().parents[1] / "scripts/calibrate_noise.py"
+        previous = sys.argv
+        try:
+            sys.argv = [str(script), "--run", str(directory)]
+            runpy.run_path(str(script), run_name="__main__")
+        finally:
+            sys.argv = previous
         transition = directory / "transition_factorized_2blocks"
         run_script(
-            "beta_vae/train_diffusion",
+            "train_diffusion",
             SOURCE_RUN=directory,
             RUN_DIR=transition,
             AE_WIDTH=8,
