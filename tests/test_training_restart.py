@@ -34,11 +34,11 @@ def test_autoencoder_interruption_replays_from_consistent_epoch(
 
     def stop_during_second_epoch(deadline):
         nonlocal calls
-        calls += 1
-        if (
-            calls == 8
-        ):  # 3 train + 3 validation batches, then one extra optimizer update.
-            raise time_limit.TrainingTimeLimit()
+        checkpoint = interrupted / "atmosphere/latest.pt"
+        if checkpoint.exists() and load_checkpoint(checkpoint)["epoch"] >= 1:
+            calls += 1
+            if calls == 2:  # One extra optimizer update after the committed epoch.
+                raise time_limit.TrainingTimeLimit()
 
     with monkeypatch.context() as patch:
         patch.setattr(time_limit, "check_time_limit", stop_during_second_epoch)

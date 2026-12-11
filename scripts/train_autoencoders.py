@@ -5,6 +5,7 @@ metrics and interruption. Rerunning the same command resumes an interrupted epoc
 """
 
 import fcntl
+from functools import partial
 import gc
 import random
 import sys
@@ -141,9 +142,12 @@ for component, names in (
     np.random.seed(SEED)
     random.seed(SEED)
     variables = select_variables(names, component)
+    needs_samples = not (
+        (directory / "model.pt").exists() and (directory / "latents.pt").exists()
+    )
     training_fields = select_period(source[names], TRAIN_PERIOD)
     validation_fields = select_period(source[names], VALIDATION_PERIOD)
-    if not args.stream:
+    if not args.stream and needs_samples:
         training_fields.load()
         validation_fields.load()
     # Load fitted statistics on resume. A new case fits only its training months.
@@ -201,6 +205,37 @@ for component, names in (
     )
     training_data = ComponentStates(training_fields, component, preprocessor, co2)
     validation_data = ComponentStates(validation_fields, component, preprocessor, co2)
+    if not args.stream and needs_samples:
+        started = perf_counter()
+        logger.info("Preparing normalized inputs and physical targets once on CPU")
+        try:
+            training_data = training_data.materialize(
+                check_interruption=partial(check_time_limit, deadline)
+            )
+            validation_data = validation_data.materialize(
+                check_interruption=partial(check_time_limit, deadline)
+            )
+        except TrainingTimeLimit:
+            logger.info("Interrupted while preparing inputs; rerun to resume training.")
+            lock.close()
+            source.close()
+            co2.close()
+            raise SystemExit(75)
+        cache_bytes = sum(
+            tensor.numel() * tensor.element_size()
+            for data in (training_data, validation_data)
+            for tensor in data.tensors
+        )
+        logger.info(
+            "Prepared %d training / %d validation months in %.1f s; CPU tensors %.2f GiB",
+            len(training_data),
+            len(validation_data),
+            perf_counter() - started,
+            cache_bytes / 1024**3,
+        )
+        # Keep coordinates for the posterior-mean cache, release the raw arrays.
+        training_fields = training_fields.drop_vars(names)
+        validation_fields = validation_fields.drop_vars(names)
     validation_loader = DataLoader(
         validation_data, batch_size=BATCH_SIZE, shuffle=False
     )

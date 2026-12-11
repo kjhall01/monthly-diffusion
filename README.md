@@ -132,8 +132,18 @@ python -u scripts/train_autoencoders.py \
   --seed 20260716 --device cuda --walltime-hours 11
 ```
 
-Add `--stream` to read physical samples lazily instead of loading one component's
-training and validation fields into host memory. The fitted scaler always uses
+By default, each component's normalized inputs and masked raw physical targets
+are precomputed once into CPU tensors, using exactly the same monthly transforms
+as the on-demand reader. Raw fields are then released. At 1°, the 492 training
+plus 96 validation months occupy about 4.54 GiB for atmosphere or 2.27 GiB for
+ocean; only one component is prepared at a time. Preparation is checked against
+the walltime budget and logged separately from epoch timing. Batch size, sample
+order, posterior draws and optimizer updates are unchanged. Add `--stream` to
+read and preprocess each physical sample lazily instead, when memory is limited.
+The CPU input tensors are rebuilt on restart, not written to the run directory.
+See `benchmarks/README.md` for measured timings and a reproducible benchmark.
+
+The fitted scaler always uses
 selected training posterior **means**, pooled over months and nodes: four means
 and four standard deviations per component. VAE training itself samples the
 posterior and minimizes equal-variable area MSE + 0.01 × mean KL per latent

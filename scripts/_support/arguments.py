@@ -36,7 +36,7 @@ def training_arguments(description, *, autoencoders=False):
         parser.add_argument(
             "--stream",
             action="store_true",
-            help="Read each training sample lazily instead of loading one component",
+            help="Read and preprocess each sample lazily instead of caching CPU tensors for one component",
         )
     else:
         parser.add_argument("--ae-run", type=Path, required=True)

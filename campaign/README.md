@@ -167,7 +167,12 @@ one trajectory.
 1. `scripts/train_autoencoders.py`: both β=0.01 VAEs, fitted train-only physical
    preprocessing and per-channel latent scalers, normalized train/validation
    posterior **mean** caches. The AE reconstruction training itself samples the
-   posterior, as in the release.
+   posterior, as in the release. Physical inputs/targets are prepared once into
+   CPU tensors per component, avoiding repeated xarray transforms each epoch.
+   Atmosphere inputs use 4.54 GiB per case at 1° (18.2 GiB for four concurrent
+   atmosphere caches); ocean inputs use 2.27 GiB. Preparing a component briefly
+   also retains its loaded raw fields. This is separate from the small latent
+   caches used by diffusion. See `benchmarks/README.md` for parity and timings.
 2. `scripts/calibrate_noise.py`: independently fit atmosphere and ocean lag-one
    correlations after removing month means and linear trend **for calibration
    only**; use τ = −1/log(ρ₁). Retain the model/setup/cache identity checks.
@@ -273,7 +278,7 @@ against the pinned source, using external winning weights when available.
 PBS scheduling and actual CUDA execution require validation on Derecho; the
 local emulated allocation does not establish GPU numerical parity.
 
-Validation on the development Mac: **43 passed, 2 MPS tests skipped**. Both pinned
+Validation on the development Mac: **45 passed, 2 MPS tests skipped**. Both pinned
 release parity tests passed, including the comparison with the original winning
 weights (preprocessing, posterior means, decode/masks, calibrated memory, losses,
 gradients and sampled latents). No PBS job or CUDA numerical comparison was run

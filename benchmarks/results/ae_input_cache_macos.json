@@ -1,0 +1,186 @@
+{
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "torch": "2.14.1",
+  "threads": 4,
+  "device": "cpu",
+  "run": "/Users/kyle/Dev/monthly-diffusion-production/runs/ae_m432_bypass_w32_sic_log_co2_seasonal64_beta_vae_0.01",
+  "training_period": [
+    "1966-01",
+    "2006-12"
+  ],
+  "validation_period": [
+    "1958-01",
+    "1965-12"
+  ],
+  "batch_size": 4,
+  "components": {
+    "atmosphere": {
+      "months": [
+        492,
+        96
+      ],
+      "grid": [
+        180,
+        360
+      ],
+      "variables": [
+        "sfcWind",
+        "t2m",
+        "tcwv",
+        "mtpr",
+        "mslp",
+        "olr",
+        "z500",
+        "tau300_700",
+        "t850",
+        "t500",
+        "u200",
+        "v200",
+        "u50",
+        "ssrd",
+        "tau_x",
+        "tau_y"
+      ],
+      "tensor_gib": 4.542166605591774,
+      "source_load_seconds": 0.7279397081583738,
+      "preparation_seconds": 7.363651334075257,
+      "all_samples_exact": true,
+      "setup_sha256": "ec31fd5386ea51d7fe939bdf6ca4db6bd110def7168fa261f6a61c2dd481a78f",
+      "model_sha256": "9c49d05f62d6577076db3617c66837255b600c97499ec45ff9046e826dea02c8",
+      "input_pass_seconds": {
+        "on_demand": [
+          7.330173790920526,
+          7.356015207944438,
+          7.382869540946558
+        ],
+        "precomputed": [
+          0.07580995792523026,
+          0.07532245805487037,
+          0.0761958749499172
+        ]
+      },
+      "median_input_pass_seconds": {
+        "on_demand": 7.356015207944438,
+        "precomputed": 0.07580995792523026
+      },
+      "input_pass_speedup": 97.03230827801696,
+      "saved_input_seconds_per_epoch": 7.280205250019208,
+      "training_batches": {
+        "on_demand": [
+          {
+            "seconds": 6.9803543330635875,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          },
+          {
+            "seconds": 7.131054874975234,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          },
+          {
+            "seconds": 7.127301957923919,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          }
+        ],
+        "precomputed": [
+          {
+            "seconds": 6.1838487919885665,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          },
+          {
+            "seconds": 6.220015707891434,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          },
+          {
+            "seconds": 6.244810083182529,
+            "batches": 16,
+            "loss": 0.08190029487013817
+          }
+        ]
+      }
+    },
+    "ocean": {
+      "months": [
+        492,
+        96
+      ],
+      "grid": [
+        180,
+        360
+      ],
+      "variables": [
+        "sst",
+        "ssh",
+        "sss",
+        "mld",
+        "sic",
+        "d20",
+        "ohc300",
+        "ohc700_minus_ohc300"
+      ],
+      "tensor_gib": 2.2710865885019302,
+      "source_load_seconds": 0.41114087495952845,
+      "preparation_seconds": 4.370418541831896,
+      "all_samples_exact": true,
+      "setup_sha256": "0aec9a178fccde252856dccfbb7e176fa126e42ff520cbb5a690784a7afe6a06",
+      "model_sha256": "98b6576ff17a8b4bcfb3bd72bbe286edb10b3d020b48e310e31ddfda5cb28448",
+      "input_pass_seconds": {
+        "on_demand": [
+          4.2638980420306325,
+          4.333113833097741,
+          4.308936000103131
+        ],
+        "precomputed": [
+          0.10446241707541049,
+          0.10659920796751976,
+          0.10793070797808468
+        ]
+      },
+      "median_input_pass_seconds": {
+        "on_demand": 4.308936000103131,
+        "precomputed": 0.10659920796751976
+      },
+      "input_pass_speedup": 40.42183879467512,
+      "saved_input_seconds_per_epoch": 4.202336792135611,
+      "training_batches": {
+        "on_demand": [
+          {
+            "seconds": 6.843093249946833,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          },
+          {
+            "seconds": 6.917840124806389,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          },
+          {
+            "seconds": 6.7827680830378085,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          }
+        ],
+        "precomputed": [
+          {
+            "seconds": 6.382626415928826,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          },
+          {
+            "seconds": 6.339578208047897,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          },
+          {
+            "seconds": 6.541459207888693,
+            "batches": 16,
+            "loss": 0.09166392870247364
+          }
+        ]
+      }
+    }
+  }
+}

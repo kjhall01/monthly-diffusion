@@ -116,7 +116,7 @@ def open_co2(path, *, expected_sha256=None):
 
 
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, TensorDataset
 
 
 from monthly_diffusion.rollout import (
@@ -186,6 +186,31 @@ class ComponentStates(Dataset):
             self.month[index],
             self.co2[index],
         )
+
+    def materialize(self, *, check_interruption=None):
+        """Prepare this split once, using exactly the existing monthly arithmetic.
+
+        CPU tensors retain NaNs, raw physical targets and variable order. No
+        randomness is consumed, so DataLoader shuffles and VAE posterior draws
+        are unchanged. The returned dataset does not retain the xarray fields.
+        The optional callback lets a training driver check its walltime budget.
+        """
+        if not len(self):
+            raise ValueError("Cannot materialize an empty component split")
+        for index in range(len(self)):
+            if check_interruption is not None:
+                check_interruption()
+            state, physical, _, _ = self[index]
+            if index == 0:
+                states = torch.empty(
+                    (len(self), *state.shape), dtype=state.dtype, device="cpu"
+                )
+                targets = torch.empty(
+                    (len(self), *physical.shape), dtype=physical.dtype, device="cpu"
+                )
+            states[index].copy_(state)
+            targets[index].copy_(physical)
+        return TensorDataset(states, targets, self.month, self.co2)
 
 
 class LatentSequences(Dataset):
