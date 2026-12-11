@@ -14,12 +14,55 @@ weights or generated trajectories are committed.
 
 ## Install and inputs
 
-Use Python 3.11 or newer and install PyTorch for the target machine first. From
-this checkout:
+From this checkout, create the shared training/evaluation environment:
 
 ```bash
-python -m pip install -e '.[test]'
+conda env create -f environment.yml
+conda activate monthly-diffusion-campaign
+python -m pip install --no-deps -e .
+python -m pip check
 ```
+
+On Derecho, first run `module load conda`. Load `conda cuda` and activate this
+same environment in each GPU job. The separate environment name leaves an
+existing `monthly-diffusion` environment untouched.
+
+`environment.yml` supports native Apple Silicon macOS and Linux x86_64/Derecho.
+It pins Python 3.12 and PyTorch 2.14.1, matching the tested PyTorch release.
+Pip platform markers select the Mac wheel or the Linux CUDA 12.6 wheel, including
+its CUDA runtime libraries. No separate `cudatoolkit` or compiler installation is
+needed for these models. The NVIDIA driver is supplied by Derecho; CUDA execution
+requires an allocated GPU, not a login node. Apple Silicon uses `--device mps`.
+See the [official wheel instructions](https://pytorch.org/get-started/previous-versions/).
+
+The environment includes xarray, SciPy, NetCDF/HDF5, Zarr v2, Dask, Matplotlib,
+Cartopy, cmocean, statistical diagnostics and JupyterLab. Conda supplies the
+compiled scientific/geospatial libraries; pip supplies PyTorch. `--no-deps`
+above installs the checkout without replacing Conda's libraries. The YAML is a
+portable specification, not an exact cross-platform lockfile. Record the resolved
+environment alongside each campaign:
+
+```bash
+conda env export --no-builds > environment-resolved.yml
+python -m pip freeze > requirements-resolved.txt
+```
+
+Check the accelerator from the machine/job where training will run:
+
+```bash
+python -c 'import torch; print("torch:", torch.__version__, "CUDA runtime:", torch.version.cuda, "CUDA available:", torch.cuda.is_available(), "MPS available:", torch.backends.mps.is_available())'
+```
+
+Cartopy downloads coastline data on first use. Before plotting on a compute node
+without internet access, cache the global-map coastlines on the login node using
+the same account/environment:
+
+```bash
+python -c 'from cartopy.io.shapereader import natural_earth; print(natural_earth(resolution="110m", category="physical", name="coastline"))'
+```
+
+If managing your own environment, the package requires Python 3.11 or newer;
+install a compatible PyTorch build and then `python -m pip install -e '.[test]'`.
 
 On Derecho, run training inside an allocated GPU job and use `--device cuda`.
 Each case uses its own `--run` directory, so jobs can share this checkout without

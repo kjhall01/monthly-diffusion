@@ -1,0 +1,59 @@
+# Apple Silicon macOS and Linux x86_64 (Derecho), using native Python 3.12.
+# Create from this checkout: conda env create -f environment.yml
+# Then: conda activate monthly-diffusion-campaign
+#       python -m pip install --no-deps -e .
+# This is a portable specification, not a platform-specific lockfile.
+name: monthly-diffusion-campaign
+channels:
+  - conda-forge
+  - nodefaults
+
+dependencies:
+  - python=3.12
+  - pip>=24
+  - setuptools>=68
+
+  # Model numerics, spherical geometry, and labeled climate fields.
+  - numpy>=2,<3
+  - scipy>=1.13,<2
+  - pandas>=2.2,<4
+  - xarray>=2024.6
+  - cftime>=1.6
+  - bottleneck
+
+  # NetCDF and the existing Zarr v2 archives. Keep the codec compatible with v2.
+  - netcdf4>=1.6
+  - h5netcdf
+  - h5py
+  - zarr>=2.18,<3
+  - numcodecs>=0.15,<0.16
+  - dask
+  - distributed
+  - fsspec
+
+  # Global maps, time series, distributions, and statistical diagnostics.
+  # Conda installs Cartopy's PROJ/GEOS dependencies with compatible builds.
+  - matplotlib>=3.8,<4
+  - cartopy>=0.23
+  - cmocean
+  - nc-time-axis
+  - seaborn
+  - scikit-learn
+  - statsmodels
+
+  # Notebooks, progress displays, and the project's tests.
+  - jupyterlab>=4,<5
+  - ipykernel
+  - ipywidgets
+  - tqdm
+  - pyyaml
+  - pytest>=8,<10
+
+  # Same PyTorch release as provenance/tested_environment.json.
+  # Explicit +cu126 prevents Linux from silently selecting a CPU or CUDA 13 wheel.
+  # The Linux wheel installs its CUDA runtime libraries, even on a login node.
+  # macOS uses Metal/MPS; it does not install NVIDIA libraries.
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu126
+      - 'torch==2.14.1; platform_system == "Darwin"'
+      - 'torch==2.14.1+cu126; platform_system == "Linux"'
