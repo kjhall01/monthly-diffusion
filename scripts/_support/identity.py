@@ -10,12 +10,16 @@ from monthly_diffusion.checkpoints import load_checkpoint, atomic_save
 def guard_cache(path, record):
     """Do not silently reuse results if the model or source products changed."""
     text = json.dumps(record, sort_keys=True, indent=2)
-    if path.exists() and json.loads(path.read_text()) != json.loads(text):
-        raise ValueError(
-            f"Source identity changed; choose a new output directory: {path}"
-        )
+    if path.exists():
+        if json.loads(path.read_text()) != json.loads(text):
+            raise ValueError(
+                f"Source identity changed; choose a new output directory: {path}"
+            )
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text + "\n")
+    pending = path.with_suffix(path.suffix + ".partial")
+    pending.write_text(text + "\n")
+    pending.replace(path)
 
 
 def record_initial_weights(model, path, shared_path):

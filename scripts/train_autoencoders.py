@@ -18,11 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from monthly_diffusion import Autoencoder, Preprocessor, select_variables
 from monthly_diffusion.checkpoints import (
+    atomic_save,
     load_checkpoint,
     load_latents,
     file_digest,
     autoencoder_parameters,
 )
+from monthly_diffusion.loading import load_normalizer
 from monthly_diffusion.data import (
     open_state_dataset,
     static_fields,
@@ -360,6 +362,13 @@ for component, names in (
                 for state, physical, month, ppm in DataLoader(
                     data, batch_size=BATCH_SIZE, shuffle=False
                 ):
+                    try:
+                        check_time_limit(deadline)
+                    except TrainingTimeLimit:
+                        logger.info(
+                            "Interrupted while caching posterior means; rerun to finish the cache."
+                        )
+                        raise SystemExit(75)
                     batches.append(
                         autoencoder.encode(
                             state.to(device), month.to(device), ppm.to(device)
@@ -375,6 +384,10 @@ for component, names in (
             validation_fields.time,
         )
         del encoded_splits, batches, data
+    # A job can stop between committing the cache and its tiny scaler sidecar.
+    # The fitted cache already contains these moments; never refit on resume.
+    if not (directory / "normalizer.pt").exists():
+        atomic_save(load_normalizer(RUN_DIR, component), directory / "normalizer.pt")
     if not (directory / "autoencoder.pt").exists():
         autoencoder.save(directory / "autoencoder.pt")
     logger.info(

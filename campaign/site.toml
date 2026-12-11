@@ -1,0 +1,27 @@
+# Edit this file on Derecho. Dry-run works without the data or a GPU.
+account = "SET_YOUR_PBS_ACCOUNT"
+output_root = "/glade/work/khall/MDv1/monthly-diffusion-sensitivity"
+walltime = "12:00:00"
+max_concurrent_nodes = 2
+threads_per_case = 4
+shutdown_margin_seconds = 600
+termination_grace_seconds = 120
+
+# Commands run in a login Bash shell on each allocated node.
+environment = ["module load conda cuda", "conda activate monthly-diffusion-campaign"]
+python = "python"
+
+# {member} expands to r1i1p1f1, ..., r21i1p1f1. Every file is checked before qsub.
+member_template = "/glade/work/khall/MDv1/monthly-diffusion-data/data/e3smv2-five-member-1850-2100/regular_latlon_1deg/e3smv2_monthly_1deg_{member}_185001-210012.nc"
+co2_file = "/glade/work/khall/MDv1/monthly-diffusion-data/data/co2-forcing-v1/products/co2_monthly_e3sm_ssp370_185001-210012.nc"
+
+# Two base seeds, independent of TRAINING seeds in manifest.csv. Each is hashed
+# with the held-out member ID to give 32 distinct trajectory seeds per start.
+# The same derived seeds are reused across ALL fits and both start years.
+rollout_noise_seeds = [20261123, 20261124]
+
+# Override individual paths here if r6-r21 are in another directory.
+# These members are REQUIRED: the five-member directory name is not evidence
+# that the other sixteen files exist there.
+[member_files]
+# r6i1p1f1 = "/glade/work/khall/.../e3smv2_monthly_1deg_r6i1p1f1_185001-210012.nc"

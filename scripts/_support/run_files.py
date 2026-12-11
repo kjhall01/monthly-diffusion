@@ -41,7 +41,9 @@ def prepare_transition_run(source, destination):
         if json.loads(identity.read_text()) != record:
             raise ValueError("Source AE files changed; choose a new run")
     else:
-        if destination.exists() and any(destination.iterdir()):
+        if destination.exists() and any(
+            p.name != "ae_source.partial.json" for p in destination.iterdir()
+        ):
             raise FileExistsError(f"Not an empty transition run: {destination}")
         destination.mkdir(parents=True, exist_ok=True)
         pending = destination / "ae_source.partial.json"
@@ -80,7 +82,9 @@ def create_run(directory, *, state_path, co2_path, training_period, validation_p
         if read_run(directory) != record:
             raise ValueError("Run source or periods changed; choose a new RUN_DIR")
     else:
-        if directory.exists() and any(directory.iterdir()):
+        if directory.exists() and any(
+            p.name != "run.partial.json" for p in directory.iterdir()
+        ):
             raise FileExistsError(
                 "Use a new RUN_DIR; this directory already contains another run"
             )

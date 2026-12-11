@@ -12,6 +12,22 @@ operations are in `monthly_diffusion`, and file/metric helpers are in
 `scripts/_support`. Only `monthly_diffusion*` is installed. No training data,
 weights or generated trajectories are committed.
 
+The 40-fit Derecho PBS campaign is in `campaign/`. Edit `campaign/site.toml`,
+then run these from the checkout on Derecho:
+
+```bash
+python campaign/manage.py dry-run
+python campaign/manage.py submit
+python campaign/manage.py status
+python campaign/manage.py retry
+```
+
+Submission freezes the source and manifest, requests ten four-GPU array elements,
+and runs four independent single-GPU cases per node. Retry packs only unfinished
+cases into a new submission. See [campaign/README.md](campaign/README.md) for the
+exact site setup, PBS status/cancellation commands, artifact layout and restart
+checks. The scientific entry points below remain the same four drivers.
+
 ## Install and inputs
 
 From this checkout, create the shared training/evaluation environment:
@@ -66,11 +82,13 @@ install a compatible PyTorch build and then `python -m pip install -e '.[test]'`
 
 On Derecho, run training inside an allocated GPU job and use `--device cuda`.
 Each case uses its own `--run` directory, so jobs can share this checkout without
-editing Python files. There is no distributed-training or job-submission layer.
+editing Python files. Each model trains on one GPU; `campaign/` handles PBS
+submission and case packing without changing the scientific training loops.
 Derecho's [main queue](https://ncar-hpc-docs.readthedocs.io/en/latest/pbs/charging/)
 currently has a 12-hour limit. The commands below use an 11-hour process limit,
 leaving time to exit cleanly. Run the AE training, diffusion training and rollout
-in separate GPU jobs; these limits apply per command, not to a combined pipeline.
+in separate GPU jobs when using the four commands directly. The campaign runner
+instead passes each command the remaining time in its current allocation.
 
 Required inputs are one **canonical monthly member** NetCDF or consolidated Zarr
 file and a monthly CO₂ NetCDF file with `co2(time)` in ppm. Fields must use the
