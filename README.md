@@ -24,7 +24,10 @@ python -m pip install -e '.[test]'
 On Derecho, run training inside an allocated GPU job and use `--device cuda`.
 Each case uses its own `--run` directory, so jobs can share this checkout without
 editing Python files. There is no distributed-training or job-submission layer.
-Set the process walltime below the scheduler limit, leaving time to exit cleanly.
+Derecho's [main queue](https://ncar-hpc-docs.readthedocs.io/en/latest/pbs/charging/)
+currently has a 12-hour limit. The commands below use an 11-hour process limit,
+leaving time to exit cleanly. Run the AE training, diffusion training and rollout
+in separate GPU jobs; these limits apply per command, not to a combined pipeline.
 
 Required inputs are one **canonical monthly member** NetCDF or consolidated Zarr
 file and a monthly CO₂ NetCDF file with `co2(time)` in ppm. Fields must use the
@@ -65,7 +68,7 @@ python -u scripts/train_autoencoders.py \
   --data /data/e3sm_member.nc --co2 /data/co2_monthly.nc \
   --run runs/member01_seed01 \
   --train 1966-01 2006-12 --validation 1958-01 1965-12 \
-  --seed 20260716 --device cuda --walltime-hours 22
+  --seed 20260716 --device cuda --walltime-hours 11
 ```
 
 Add `--stream` to read physical samples lazily instead of loading one component's
@@ -93,7 +96,7 @@ noise timescale. It records hashes of both weights, preprocessing and caches.
 python -u scripts/train_diffusion.py \
   --ae-run runs/member01_seed01 \
   --run runs/member01_seed01/transition_factorized_2blocks \
-  --seed 20260716 --device cuda --walltime-hours 22
+  --seed 20260716 --device cuda --walltime-hours 11
 ```
 
 The driver reads the AE files for provenance checks, but never constructs an AE
@@ -117,7 +120,7 @@ python -u scripts/generate_rollout.py \
   --data /data/initialization_member.nc --co2 /data/co2_monthly.nc \
   --output runs/member01_seed01/rollouts/ssp370_seed41 \
   --start 1966-01 --months 1620 --members 3 --seed 41 \
-  --device cuda --walltime-hours 22
+  --device cuda --walltime-hours 11
 ```
 
 `--start` is the **first predicted month**. The member file must supply the two
